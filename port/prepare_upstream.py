@@ -425,7 +425,9 @@ s = change(s, '            let label=browse_label(name);\n            let mut ca
             let visible = ui.clip_rect().expand(260.0).contains(pos2(ui.clip_rect().center().x, ui.cursor().top()));
             let mut cards=Vec::<Card>::new();''')
 s = change(s, '                }else if now>=app.mobile_mood_next{', '                }else if visible && now>=app.mobile_mood_next{')
-s = change(s, '                }else{ui.spinner();ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));}', '                }else if visible{ui.spinner();ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));}')
+# Match the outer loading branch by its preceding statement. The inner
+# pending-request branch has the same else text and must not confuse change().
+s = change(s, '                    ui.spinner();\n                }else{ui.spinner();ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));}', '                    ui.spinner();\n                }else if visible{ui.spinner();ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));}')
 # Keep every library destination, but replace long text chips with icon tiles.
 s = change(s, '    page_title(ui, tr!("nav-library"));\n    ui.add_space(12.0);\n    ui.horizontal_wrapped(|ui| {', '''    page_title(ui, tr!("nav-library"));
     ui.add_space(8.0);
