@@ -8,7 +8,7 @@ permissions:
 jobs:
   full-source-check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -63,6 +63,68 @@ jobs:
         run: |
           set -o pipefail
           cargo check --lib --target aarch64-linux-android 2>&1 | tee "$RUNNER_TEMP/upstream-android-build.log"
+      - name: Install APK packaging tools
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          MANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$MANAGER" ]; then MANAGER=$(find "$SDK/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1); fi
+          "$MANAGER" --sdk_root="$SDK" 'platforms;android-35' 'build-tools;35.0.0'
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          cargo install cargo-apk --locked
+      - name: Build full original application APK
+        working-directory: upstream
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/upstream/target
+        run: |
+          set -o pipefail
+          cargo apk build 2>&1 | tee "$RUNNER_TEMP/upstream-apk-build.log"
+      - name: Locate and verify ARM64 APK
+        run: |
+          set -euo pipefail
+          TARGET="$GITHUB_WORKSPACE/upstream/target"
+          find "$TARGET" -type f -iname '*.apk' -print
+          APK=$(find "$TARGET" -type f -name 'ytm-rs-android-port.apk' -print -quit)
+          if [ -z "$APK" ]; then
+            mapfile -t APKS < <(find "$TARGET" -type f -iname '*.apk')
+            test "${#APKS[@]}" -eq 1
+            APK="${APKS[0]}"
+          fi
+          TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p dist
+          OUT="$GITHUB_WORKSPACE/dist/ytm-rs-android-full-port-arm64-debug.apk"
+          if "$TOOLS/apksigner" verify --verbose "$APK"; then
+            cp "$APK" "$OUT"
+          else
+            KEY="$RUNNER_TEMP/ytm-port-debug.keystore"
+            keytool -genkeypair -noprompt -keystore "$KEY" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug,O=Android,C=US'
+            "$TOOLS/zipalign" -P 16 -f 4 "$APK" "$RUNNER_TEMP/aligned-port.apk"
+            "$TOOLS/apksigner" sign --ks "$KEY" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$OUT" "$RUNNER_TEMP/aligned-port.apk"
+          fi
+          "$TOOLS/apksigner" verify --verbose --print-certs "$OUT"
+          "$TOOLS/aapt" dump badging "$OUT" | tee "$RUNNER_TEMP/upstream-apk-badging.txt"
+          grep -q "package: name='com.hacktex.ytmrs.port'" "$RUNNER_TEMP/upstream-apk-badging.txt"
+          grep -q "launchable-activity" "$RUNNER_TEMP/upstream-apk-badging.txt"
+          python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert any(n.startswith("lib/arm64-v8a/") and n.endswith(".so") for n in z.namelist()), "Missing ARM64 library"' "$OUT"
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+      - name: Archive corresponding GPL source
+        run: |
+          tar --exclude='./.git' --exclude='./target' -czf "$GITHUB_WORKSPACE/dist/ytm-rs-android-corresponding-source.tar.gz" -C upstream .
+      - name: Publish experimental APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: YTM-RS-Full-Port-ARM64-DEBUG
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Publish corresponding source
+        uses: actions/upload-artifact@v4
+        with:
+          name: YTM-RS-Full-Port-GPL-Source
+          path: dist/ytm-rs-android-corresponding-source.tar.gz
+          if-no-files-found: error
       - name: Upload compile diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -71,4 +133,6 @@ jobs:
           path: |
             ${{ runner.temp }}/upstream-android-build.log
             ${{ runner.temp }}/android-port.patch
+            ${{ runner.temp }}/upstream-apk-build.log
+            ${{ runner.temp }}/upstream-apk-badging.txt
           if-no-files-found: warn
