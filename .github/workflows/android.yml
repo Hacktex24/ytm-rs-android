@@ -76,7 +76,8 @@ jobs:
             "$TOOLS/apksigner" sign --ks "$KEY" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$OUT" "$RUNNER_TEMP/aligned.apk"
           fi
           "$TOOLS/apksigner" verify --verbose --print-certs "$OUT"
-          "$TOOLS/aapt" dump badging "$OUT"
+          "$TOOLS/aapt" dump badging "$OUT" | tee "$RUNNER_TEMP/apk-badging.txt"
+          grep -q "application-icon" "$RUNNER_TEMP/apk-badging.txt"
           python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert any(n.startswith("lib/arm64-v8a/") and n.endswith(".so") for n in z.namelist()), "Missing ARM64 native library"' "$OUT"
           sha256sum "$OUT"
       - uses: actions/upload-artifact@v4
@@ -89,6 +90,7 @@ jobs:
           name: Corresponding-source
           path: |
             src/
+            res/
             Cargo.toml
             Cargo.lock
             LICENSE

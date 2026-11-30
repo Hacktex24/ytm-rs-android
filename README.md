@@ -1,9 +1,5 @@
 # ytm-rs-android
-
-Port experimental de [grapedjuice/ytm-rs](https://github.com/grapedjuice/ytm-rs), GPL-3.0-only. Esta versión 0.1 es una prueba de interfaz nativa ARM64 con el modelo Track original (blob eccebdd67a817d48cfe9646e11685a37a71de431). Solo datos de prueba; no hay reproducción, conexión, descargas ni inicio de sesión todavía.
+Port experimental de [grapedjuice/ytm-rs](https://github.com/grapedjuice/ytm-rs), GPL-3.0-only. v0.2 añade icono original del port, búsqueda anónima experimental basada en el cliente upstream, modelo Track y favoritos locales. El usuario confirmó que v0.1 abre en Android; v0.2 aún no está probada. La búsqueda usa una interfaz no oficial que puede cambiar. Abrir una canción envía al servicio YouTube Music; no hay reproducción interna, sesión de Google, descargas, sincronización ni controles en segundo plano.
 
 ## Compilar
-Abre Actions > Android ARM64 prototype > Run workflow. Los pushes a main también disparan el flujo. Si termina correctamente, descarga el artefacto YTM-Rust-Android-prototype-ARM64, extrae la APK debug e instálala en Android. La firma debug puede cambiar entre ejecuciones. No se ha probado en dispositivo. Código fuente y licencia incluidos.
-
-## Próximos pasos
-Migración del backend Rust, audio, sesión segura, interfaz adaptable, MediaSession y persistencia. No se ha medido el consumo de memoria.
+Actions > Android ARM64 prototype. Los pushes a main disparan el flujo. Descarga YTM-Rust-Android-prototype-ARM64 y extrae la APK debug. La firma debug puede cambiar entre compilaciones; puede requerir desinstalar la versión anterior (borra datos locales).
