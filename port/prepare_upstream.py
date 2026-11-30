@@ -14,6 +14,8 @@ s = cargo.read_text()
 s = change(s, 'edition = "2024"\n', 'edition = "2024"\nautobins = false\n')
 s = change(s, '[dependencies]\n', '[lib]\npath = "src/main.rs"\ncrate-type = ["cdylib"]\n\n[dependencies]\n')
 s = change(s, '"persistence", "wayland", "x11"]', '"persistence", "android-native-activity"]')
+# eframe 0.37 requires GameActivity for AccessKit on Android; retain NativeActivity.
+s = change(s, '"clipboard", "accesskit", "persistence"', '"clipboard", "persistence"')
 s += """
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }

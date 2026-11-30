@@ -16,3 +16,6 @@ Desktop-only modules (tray, media integration, hotkeys, login windows, external 
 
 ## Compile check #2
 QuickJS progressed after bindgen. The next failure was muda (desktop menu backend). The Android adapter explicitly disables close-to-tray; original desktop implementation remains unchanged. Native notification/media session controls are still pending.
+
+## Compile check #3
+The build passed the previous QuickJS and desktop-menu blockers and reached eframe 0.37. AccessKit requires Android GameActivity, whereas our APK target uses NativeActivity. Disable that feature in the generated Android manifest's Cargo configuration only; original desktop sources and graphical UI remain. Android screen-reader accessibility is not available in this initial port and needs a future platform integration.
