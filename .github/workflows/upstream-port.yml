@@ -46,6 +46,15 @@ jobs:
           echo "AR_aarch64_linux_android=$BIN/llvm-ar" >> "$GITHUB_ENV"
           echo "RANLIB_aarch64_linux_android=$BIN/llvm-ranlib" >> "$GITHUB_ENV"
           echo "$BIN" >> "$GITHUB_PATH"
+          # Generate QuickJS FFI against Android headers, not the Linux host.
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libclang-dev
+          LIBCLANG=$(find /usr/lib/llvm-* -name libclang.so -print -quit)
+          test -n "$LIBCLANG"
+          echo "LIBCLANG_PATH=$(dirname "$LIBCLANG")" >> "$GITHUB_ENV"
+          SYSROOT="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          test -d "$SYSROOT/usr/include"
+          echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--target=aarch64-linux-android26 --sysroot=$SYSROOT" >> "$GITHUB_ENV"
           rustup update stable
           rustup default stable
           rustup target add aarch64-linux-android

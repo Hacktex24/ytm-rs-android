@@ -18,6 +18,8 @@ s += """
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 android_logger = "0.15"
+# Android has no pre-generated bindings in rquickjs-sys 0.14.0.
+rquickjs = { version = "0.14.0", features = ["bindgen"] }
 openssl = { version = "0.10", features = ["vendored"] }
 
 [package.metadata.android]
