@@ -568,7 +568,7 @@ s = change(s, '        self.pump(ctx, now);', '''        self.pump(ctx, now);
         {
             let track=self.current().cloned();
             let active=self.audio.status.started(self.generation)&&!self.buffering&&self.resume_at.is_none()&&self.seek_drag.is_none();
-            let pos=self.audio.status.position().as_millis() as u64;
+            let pos=self.audio.status.position_smooth().as_millis() as u64;
             if let Some(t)=self.mobile_stats.tick(track,self.generation,pos,active){
                 if self.mobile_auto_download && !crate::downloads::is_listed(&t) && !self.jam.guest(){
                     self.actions.push(Action::Download(t));
@@ -610,7 +610,7 @@ widgets.write_text(s+MHA_COMPACT)
 
 pages = root / "src/ui/pages.rs"
 s = pages.read_text()
-s = change(s, 'let resp = pill(ui, &label, None, false);', 'let resp = pill(ui, &label, widgets::compact_active(ui).then_some(icon::LIST_MINUS), false);')
+s = change(s, 'let resp = pill(ui, &label, None, false);', 'let glyph = widgets::compact_active(ui).then_some(icon::LIST_MINUS);\n    let resp = pill(ui, &label, glyph, false);')
 s = change(s, 'let resp = ui.add_enabled_ui(!busy, |ui| pill(ui, &label, None, false)).inner;', 'let resp = ui.add_enabled_ui(!busy, |ui| {let glyph=widgets::compact_active(ui).then_some(icon::LIST_MINUS);pill(ui, &label, glyph, false)}).inner;')
 # Sorting joins the existing action row; the find box is below it at full width.
 s = change(s, '        ui.vertical(|ui| {\n            match page {\n                Page::Playlist(id) if !saved.is_empty() => saved_sort_pill(ui, find, page, id, saved, busy, sorting, acts),\n                _ => sort_pill(ui, find, page),\n            }\n            find_field(ui, find, sel, page, tracks);\n        });', '        find_field(ui, find, sel, page, tracks);')
@@ -653,7 +653,7 @@ s = change(s, '    match tab {\n        LibTab::History => {', '''    match tab 
             list(ui,&rows,&app.liked,&songs,true,|i,_|Some(i+1),ListCtx{sel:&mut app.selection,find:&app.find,drag:&mut app.row_drag,movable:false,page:&app.page,own:false},&mut app.actions);
         }
         LibTab::History => {''')
-s = change(s, '            ui.horizontal_wrapped(|ui| find_box_right(ui, &mut app.find, &mut app.selection, &app.page, h));', '            if cfg!(target_os="android"){mha_list_tools(ui,&mut app.find,&mut app.selection,&app.page,h,&mut app.actions);}else{ui.horizontal_wrapped(|ui| find_box_right(ui, &mut app.find, &mut app.selection, &app.page, h));}')
+s = change(s, '            ui.horizontal(|ui| find_box_right(ui, &mut app.find, &mut app.selection, &app.page, h));', '            if cfg!(target_os="android"){mha_list_tools(ui,&mut app.find,&mut app.selection,&app.page,h,&mut app.actions);}else{ui.horizontal(|ui| find_box_right(ui, &mut app.find, &mut app.selection, &app.page, h));}')
 # Existing library rows are still available to desktop. On Android use one
 # compact row and a full-width find field for downloads, liked and saved songs.
 a=s.index('        LibTab::Downloads => {\n            let Some(songs)')
