@@ -58,6 +58,12 @@ jobs:
           rustup update stable
           rustup default stable
           rustup target add aarch64-linux-android
+      - name: Prepare eframe background logic
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          cargo fetch --target aarch64-linux-android
+          python3 mha-native/patch_eframe.py .
       - name: Check actual upstream application for ARM64 Android
         working-directory: upstream
         run: |
@@ -80,6 +86,14 @@ jobs:
         run: |
           set -o pipefail
           cargo apk build 2>&1 | tee "$RUNNER_TEMP/upstream-apk-build.log"
+      - name: Package native Android media service and folder selector
+        run: |
+          set -euo pipefail
+          python3 upstream/mha-native/repackage.py upstream
+          APK=$(find upstream/target -name 'ytm-rs-android-port.apk' -type f -print -quit)
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump xmltree "$APK" AndroidManifest.xml > "$RUNNER_TEMP/mha-manifest.txt"
+          grep -q 'com.hacktex.ytmrs.port.MhaActivity' "$RUNNER_TEMP/mha-manifest.txt"
+          grep -q 'com.hacktex.ytmrs.port.MhaMediaService' "$RUNNER_TEMP/mha-manifest.txt"
       - name: Locate and verify ARM64 APK
         run: |
           set -euo pipefail
