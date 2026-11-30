@@ -150,3 +150,101 @@ dest = root / "android-res/mipmap-anydpi/ic_launcher.xml"
 dest.parent.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(icon, dest)
 print("Prepared complete upstream Android target. Desktop integration adapters are still required.")
+
+# Mobile presentation only, 2026-11-29.
+MOBILE_SHELL = "\n// Android-only compact chrome. Original pages, artwork and playback state are reused.\n#[cfg(target_os = \"android\")]\nfn mobile_hit(ui: &Ui, rect: Rect, id: &str, glyph: char, active: bool) -> bool {\n    let hit = ui.interact(rect, ui.scope_id().with(id), Sense::click());\n    let color = if active { theme::text() } else { theme::text_dim() };\n    if active || hit.is_pointer_button_down_on() {\n        ui.painter().rect_filled(rect.shrink(3.0), 12.0, theme::glass(0.12));\n    }\n    icon_at(ui, rect.center(), glyph, 20.0, color);\n    hit.clicked()\n}\n#[cfg(target_os = \"android\")]\npub fn mobile_nav(app: &mut App, ui: &mut Ui) {\n    let r = ui.max_rect();\n    let w = r.width() / 5.0;\n    let items = [\n        (icon::HOUSE, crate::tr!(\"settings-home\"), Page::Home, app.page == Page::Home),\n        (icon::COMPASS, crate::tr!(\"nav-explore\"), Page::Explore, matches!(app.page, Page::Explore | Page::Mood(_))),\n        (icon::LIBRARY, crate::tr!(\"nav-library\"), Page::Library(LibTab::Playlists), matches!(app.page, Page::Library(_))),\n        (icon::USERS, crate::tr!(\"nav-listen-together\"), Page::Jam, app.page == Page::Jam),\n        (icon::SETTINGS, crate::tr!(\"settings-title\"), Page::Settings, app.settings_open),\n    ];\n    for (i,(glyph,label,page,selected)) in items.into_iter().enumerate() {\n        let cell = Rect::from_min_size(pos2(r.left() + i as f32*w,r.top()),vec2(w,54.0));\n        let active = selected && (!app.settings_open || i == 4);\n        let hit = ui.interact(cell, ui.scope_id().with((\"mobile-nav\",i)), Sense::click());\n        if active { ui.painter().rect_filled(cell.shrink2(vec2(3.0,3.0)),12.0,theme::glass(0.15)); }\n        let color = if active { theme::text() } else { theme::text_dim() };\n        icon_at(ui,pos2(cell.center().x,cell.top()+17.0),glyph,20.0,color);\n        let label = if i == 3 && app.locale.hl.starts_with(\"es\") { \"Juntos\" } else if i == 3 { \"Together\" } else { label };\n        let text = widgets::galley(ui,label,theme::regular(10.0),color,(w-5.0).max(10.0));\n        ui.painter().galley(pos2(cell.center().x-text.size().x/2.0,cell.top()+31.0),text,color);\n        if hit.clicked() { app.actions.push(Action::Go(page)); }\n    }\n}\n#[cfg(target_os = \"android\")]\npub fn mobile_top(app: &mut App, ui: &mut Ui) {\n    let w=ui.available_width().max(120.0);\n    let (r,_) = ui.allocate_exact_size(vec2(w,46.0),Sense::hover());\n    let back=Rect::from_min_size(r.min,vec2(38.0,44.0));\n    if mobile_hit(ui,back,\"mobile-back\",icon::CHEVRON_LEFT,false) { app.nav_back(ui.ctx()); }\n    let account=Rect::from_min_size(pos2(r.right()-40.0,r.top()),vec2(40.0,44.0));\n    let resp=ui.interact(account,ui.scope_id().with(\"mobile-account\"),Sense::click());\n    account_button(app,ui,account.shrink(4.0),resp,15.0);\n    let search=Rect::from_min_max(pos2(back.right()+4.0,r.top()+2.0),pos2(account.left()-4.0,r.bottom()-2.0));\n    let submit=Rect::from_min_size(pos2(search.right()-40.0,search.top()),vec2(40.0,search.height()));\n    let editrect=Rect::from_min_max(search.min,pos2(submit.left()-2.0,search.bottom()));\n    let edit=ui.put(editrect,egui::TextEdit::singleline(&mut app.search_text).hint_text(crate::tr!(\"nav-search-music\")).desired_width(editrect.width()));\n    if std::mem::take(&mut app.search_refocus) { edit.request_focus(); }\n    app.search_focused=edit.has_focus();\n    app.search_rect=Some(editrect);\n    if edit.changed() { app.suggest_sel=None; app.suggest_due=Some(ui.input(|i| i.time)+0.22); }\n    let send=mobile_hit(ui,submit,\"mobile-submit\",icon::SEARCH,false);\n    if send || (edit.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter))) {\n        let q=app.search_text.trim().to_owned();\n        if !q.is_empty() {\n            if let Some(link)=link::parse(&q) {app.actions.push(Action::OpenLink(link,false));}\n            else {app.actions.push(Action::Go(Page::Search(q)));}\n            app.suggestions=Default::default();app.suggest_sel=None;\n            app.search_focused=false;edit.surrender_focus();\n        }\n    }\n}\n#[cfg(target_os = \"android\")]\npub fn mobile_player(app: &mut App, ui: &mut Ui) {\n    let r=ui.max_rect();\n    let track=app.current().cloned();\n    let total=app.audio.status.duration().map(|d|d.as_secs_f32()).or(track.as_ref().and_then(|t|t.duration).map(|d|d as f32)).unwrap_or(0.0);\n    let pos=app.seek_drag.unwrap_or(app.audio.status.position_smooth().as_secs_f32()).clamp(0.0,total.max(0.0));\n    let seek=Rect::from_min_size(r.min,vec2(r.width(),14.0));\n    let hit=ui.interact(seek,ui.scope_id().with(\"mobile-seek\"),Sense::click_and_drag());\n    let line=Rect::from_min_size(pos2(r.left(),r.top()+5.0),vec2(r.width(),3.0));\n    ui.painter().rect_filled(line,2.0,theme::glass(0.22));\n    if total>0.0 {\n        let fill=Rect::from_min_size(line.min,vec2(line.width()*pos/total,line.height()));\n        ui.painter().rect_filled(fill,2.0,app.accent_color());\n        if (hit.clicked()||hit.dragged()||hit.drag_stopped()) && let Some(p)=hit.interact_pointer_pos() {\n            let at=((p.x-seek.left())/seek.width()).clamp(0.0,1.0)*total;\n            if hit.dragged() {app.seek_drag=Some(at);}\n            else {app.seek_drag=None;app.actions.push(Action::Seek(at));}\n        }\n        if hit.drag_stopped() && let Some(at)=app.seek_drag.take(){app.actions.push(Action::Seek(at));}\n    }\n    let y=r.top()+15.0;\n    let art=Rect::from_min_size(pos2(r.left()+8.0,y+5.0),vec2(45.0,45.0));\n    let control=36.0_f32.min((r.width()*0.10).max(27.0));\n    let text_right=r.right()-4.0-4.0*control;\n    if let Some(t)=&track {widgets::paint_cover(ui,art,&t.thumbs,6.0,1.0);}\n    let info=Rect::from_min_max(pos2(r.left()+4.0,y),pos2(text_right,y+56.0));\n    if ui.interact(info,ui.scope_id().with(\"mobile-now-playing\"),Sense::click()).clicked() && track.is_some() {app.actions.push(Action::OpenNowPlaying(!app.np_open));}\n    let x=art.right()+8.0;\n    let width=(text_right-x-4.0).max(1.0);\n    let (title,artist)=track.as_ref().map(|t|(t.title.as_str(),t.artist_line())).unwrap_or((crate::tr!(\"player-nothing-playing\"),String::new()));\n    widgets::text_at_elided(ui,pos2(x,y+8.0),title,theme::semibold(13.0),theme::text(),width);\n    widgets::text_at_elided(ui,pos2(x,y+28.0),&artist,theme::regular(11.0),theme::text_dim(),width);\n    let btn=|i:usize|Rect::from_min_size(pos2(text_right+i as f32*control,y+3.0),vec2(control,49.0));\n    if mobile_hit(ui,btn(0),\"mobile-prev\",icon::SKIP_BACK,false){app.prev();}\n    let play=btn(1);\n    if ui.interact(play,ui.scope_id().with(\"mobile-play\"),Sense::click()).clicked(){app.toggle();}\n    let c=play.center();let color=theme::text();\n    if app.playing(){for dx in [-4.0,4.0]{ui.painter().rect_filled(Rect::from_center_size(c+vec2(dx,0.0),vec2(4.0,16.0)),1.0,color);}}\n    else{ui.painter().add(egui::Shape::convex_polygon(vec![c+vec2(-6.0,-9.0),c+vec2(9.0,0.0),c+vec2(-6.0,9.0)],color,egui::Stroke::NONE));}\n    if mobile_hit(ui,btn(2),\"mobile-next\",icon::SKIP_FORWARD,false){app.next();}\n    if mobile_hit(ui,btn(3),\"mobile-queue\",icon::LIST_MUSIC,app.queue_open){app.toggle_queue();}\n}\n"
+
+# Mobile UI pass: keep upstream playback, requests, persistence and themes.
+if True:
+    mod = root / "src/ui/mod.rs"
+    s = mod.read_text()
+    s = change(s, '    fn bar_height(&self) -> f32 {\n', '    fn bar_height(&self) -> f32 {\n        if cfg!(target_os = "android") { return 76.0; }\n')
+    s = change(s, '        self.request_lyric_extras();', '        if cfg!(target_os = "android") { self.show_roman = false; self.show_trans = false; self.lyrics_full_rate = false; }\n        else { self.request_lyric_extras(); }')
+    for key in ("show_roman","show_trans","lyrics_full_rate"):
+        before = next(l for l in s.splitlines() if l.strip().startswith(key + ': get('))
+        s = change(s, before, before.replace(': get(', ': !cfg!(target_os = "android") && get('))
+    s = change(s, '        if !self.fullscreen {\n            let pages = theme::set_mode(&ctx, bar_light);', '''        #[cfg(target_os = "android")]
+        if !self.fullscreen && !self.np_open && !covered {
+            egui::Panel::bottom("mobile-navigation").resizable(false).exact_size(68.0)
+                .frame(egui::Frame::new().fill(theme::panel(0.93)))
+                .show_separator_line(false).show(ui, |ui| shell::mobile_nav(self, ui));
+        }
+        if !self.fullscreen {
+            let pages = theme::set_mode(&ctx, bar_light);''')
+    s = change(s, 'let floating = look.chrome.player_bar == crate::preset::PlayerBar::Floating;', 'let floating = !cfg!(target_os = "android") && look.chrome.player_bar == crate::preset::PlayerBar::Floating;')
+    s = change(s, '            use crate::preset::SidebarStyle;', '            let mut side_w = 0.0;\n            if !cfg!(target_os = "android") {\n            use crate::preset::SidebarStyle;')
+    s = change(s, '            let side_w = full_side -', '            side_w = full_side -')
+    s = change(s, '            let q = theme::anim_bool(&ctx, "queue-drawer"', '            }\n            let q = theme::anim_bool(&ctx, "queue-drawer"')
+    s = change(s, 'let w = shell::queue_w(self, (screen.width() - 40.0).min(shell::QUEUE_W.1));', 'let w = if cfg!(target_os = "android") { screen.width() } else { shell::queue_w(self, (screen.width() - 40.0).min(shell::QUEUE_W.1)) };')
+    s = change(s, 'vec2(w, screen.height() - self.bar_height())', 'vec2(w, (screen.height() - self.bar_height() - if cfg!(target_os = "android") { 68.0 } else { 0.0 }).max(1.0))') if s.count('vec2(w, screen.height() - self.bar_height())') == 1 else s
+    s = change(s, 'inner_margin(egui::Margin { left: 28, right: 0, top: titlebar::top_margin(14, 42.0), bottom: 0 })', 'inner_margin(if cfg!(target_os = "android") { egui::Margin { left: 10, right: 10, top: 26, bottom: 0 } } else { egui::Margin { left: 28, right: 0, top: titlebar::top_margin(14, 42.0), bottom: 0 } })')
+    s = change(s, '                    let glass = crate::shader::glass_ready() && !light;', '''                    #[cfg(target_os = "android")]
+                    {
+                        self.page_insets = [0.0, 0.0];
+                        shell::mobile_top(self, ui);
+                        ui.add_space(6.0);
+                        ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("main-page")), |ui| pages::page(self, ui, now));
+                        return;
+                    }
+                    let glass = crate::shader::glass_ready() && !light;''')
+    s = change(s, 'let under_bar = if self.fullscreen { 0.0 } else { self.bar_height() };', 'let under_bar = if self.fullscreen { 0.0 } else { self.bar_height() + if cfg!(target_os = "android") && !self.np_open && !covered { 68.0 } else { 0.0 } };')
+    mod.write_text(s)
+    shell = root / "src/ui/shell.rs"
+    s = shell.read_text()
+    s = change(s, 'pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {\n', 'pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {\n    #[cfg(target_os = "android")]\n    { mobile_player(app, ui); return; }\n')
+    shell.write_text(s + MOBILE_SHELL)
+    pages = root / "src/ui/pages.rs"
+    s = pages.read_text()
+    s = change(s, 'const CARD: f32 = 180.0;', 'const CARD: f32 = if cfg!(target_os = "android") { 136.0 } else { 180.0 };')
+    s = change(s, 'ui.set_max_width((ui.available_width() - 20.0).max(0.0));', 'ui.set_max_width((ui.available_width() - if cfg!(target_os = "android") { 2.0 } else { 20.0 }).max(0.0));')
+    s = change(s, 'let col_w = (ui.available_width() / 2.6).clamp(300.0, 420.0);', 'let col_w = if cfg!(target_os = "android") { ui.available_width().clamp(120.0, 420.0) } else { (ui.available_width() / 2.6).clamp(300.0, 420.0) };')
+    s = change(s, 'let w = ui.available_width().clamp(260.0, TOP_RESULT_W);', 'let w = ui.available_width().min(TOP_RESULT_W).max(1.0);')
+    s = change(s, '    // A control wider than its room (a long button label, in some languages) takes', '''    if cfg!(target_os = "android") && w < 680.0 {
+        let result = ui.vertical(|ui| {
+            ui.set_max_width(w);
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new(title).font(theme::semibold(14.5)).color(theme::text()));
+            if let Some(d) = desc { ui.label(egui::RichText::new(d).font(theme::regular(12.5)).color(theme::text_dim())); }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| control(ui));
+            ui.add_space(10.0);
+        });
+        return Some(result.response);
+    }
+    // A control wider than its room (a long button label, in some languages) takes''')
+    for key in ("settings-romanization","settings-translation","settings-translate-into","settings-lyrics-full-frame-rate"):
+        anchor = '        setting_row(ui, tr!("' + key + '"),'
+        s = change(s, anchor, '        #[cfg(not(target_os = "android"))]\n' + anchor)
+    pages.write_text(s)
+    np = root / "src/ui/nowplaying.rs"
+    s = np.read_text()
+    s = change(s, 'let [pad_x, pad_y] = look.now_playing.fullscreen_padding.filter(|_| app.fullscreen).unwrap_or([32.0, 20.0]);', 'let [pad_x, pad_y] = if cfg!(target_os = "android") { [12.0, 28.0] } else { look.now_playing.fullscreen_padding.filter(|_| app.fullscreen).unwrap_or([32.0, 20.0]) };')
+    s = change(s, 'let (roman, trans) = decorations(app.show_roman, app.show_trans,', 'let (roman, trans) = decorations(!cfg!(target_os = "android") && app.show_roman, !cfg!(target_os = "android") && app.show_trans,')
+    s = change(s, '        if app.lyrics_full_rate {', '        if cfg!(target_os = "android") { super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(33)); }\n        else if app.lyrics_full_rate {')
+    s = change(s, '    switch_row(ui, &tip, &mut app.show_trans);', '    #[cfg(not(target_os = "android"))]\n    switch_row(ui, &tip, &mut app.show_trans);')
+    s = change(s, '    switch_row(ui, crate::tr!("settings-romanization"), &mut app.show_roman);', '    #[cfg(not(target_os = "android"))]\n    switch_row(ui, crate::tr!("settings-romanization"), &mut app.show_roman);')
+    # Dedicated always-visible mobile tabs, rather than hover-only desktop controls.
+    anchor='    let (header, content) = np_rects(area, app.fullscreen);'
+    s = change(s, anchor, '''    #[cfg(target_os = "android")]
+    {
+        let head = Rect::from_min_size(area.min, vec2(area.width(), 88.0));
+        let mut h = ui.new_child(egui::UiBuilder::new().max_rect(head));
+        h.horizontal(|ui| {
+            if ui.button(crate::tr!("ui-close-now-playing")).clicked() { app.np_open = false; }
+            let heard = app.playing_track().cloned().unwrap_or_else(|| track.clone());
+            options_menu(app, ui, &heard, app.np_tab == NpTab::Lyrics, false);
+        });
+        h.horizontal_wrapped(|ui| {
+            for (tab, label) in [(NpTab::Art, "Portada"), (NpTab::Lyrics, crate::tr!("settings-lyrics")), (NpTab::UpNext, crate::tr!("ui-up-next")), (NpTab::Comments, crate::tr!("player-comments"))] {
+                if tab == NpTab::Comments && !app.show_comments { continue; }
+                if ui.selectable_label(app.np_tab == tab, label).clicked() { app.np_tab = tab; }
+            }
+        });
+        let bottom = (h.min_rect().bottom() + 8.0).max(area.top() + 82.0);
+        let content = Rect::from_min_max(pos2(area.left(), bottom.min(area.bottom()-1.0)), area.max);
+        let no_lyrics = app.no_lyrics() || video_mode;
+        np_content(app, ui, content, &track, video.as_ref(), false, no_lyrics, now);
+        return;
+    }
+''' + anchor)
+    np.write_text(s)
