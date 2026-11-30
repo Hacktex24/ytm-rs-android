@@ -45,6 +45,9 @@ theme = "@android:style/Theme.DeviceDefault.NoActionBar"
 # Desktop tray-icon depends on muda, which has no Android platform backend.
 s = change(s, 'tray-icon = "0.26.1"\n', '')
 s += '\n[target.\'cfg(not(target_os = "android"))\'.dependencies]\ntray-icon = "0.26.1"\n'
+# rfd's desktop file picker has no Android backend.
+s = change(s, 'rfd = "0.17.2"\n', '')
+s += '\n[target.\'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))\'.dependencies]\nrfd = "0.17.2"\n'
 cargo.write_text(s)
 main = root / "src/main.rs"
 s = main.read_text()
@@ -113,6 +116,33 @@ pages = root / "src/ui/pages.rs"
 s = pages.read_text()
 s = change(s, 'toggle(ui, &mut app.close_to_tray, tr!("settings-close-to-tray"));', 'ui.add_enabled_ui(!cfg!(target_os = "android"), |ui| { toggle(ui, &mut app.close_to_tray, tr!("settings-close-to-tray")); });')
 pages.write_text(s)
+# Keep the original library/download UI. Android uses private app storage until
+# a Storage Access Framework bridge is implemented. Explicitly disable only the
+# unavailable file-picker actions; never pretend that a file was selected.
+account = root / "src/ui/account.rs"
+s = account.read_text()
+s = change(s, '    pub(super) fn pick_uploads(&self, ctx: &egui::Context) {', '    #[cfg(not(target_os = "android"))]\n    pub(super) fn pick_uploads(&self, ctx: &egui::Context) {')
+s = change(s, '    pub(super) fn pick_cover(&self, ctx: &egui::Context, playlist: String) {', '    #[cfg(not(target_os = "android"))]\n    pub(super) fn pick_cover(&self, ctx: &egui::Context, playlist: String) {')
+account.write_text(s)
+downloads = root / "src/downloads.rs"
+s = downloads.read_text()
+s = change(s, 'pub fn default_folder() -> PathBuf {', '#[cfg(target_os = "android")]\npub fn default_folder() -> PathBuf { crate::data_dir().join("music") }\n\n#[cfg(not(target_os = "android"))]\npub fn default_folder() -> PathBuf {')
+s = change(s, 'pub fn pick_folder(ctx: &egui::Context) {', '#[cfg(not(target_os = "android"))]\npub fn pick_folder(ctx: &egui::Context) {')
+s = change(s, 'st.folder = if folder.is_empty() { default_folder() } else { PathBuf::from(folder) };', 'st.folder = if cfg!(target_os = "android") || folder.is_empty() { default_folder() } else { PathBuf::from(folder) };')
+# Prevent desktop xdg-open subprocess calls on Android.
+s = s.replace('#[cfg(all(unix, not(target_os = "macos")))]', '#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]')
+downloads.write_text(s)
+pages = root / "src/ui/pages.rs"
+s = pages.read_text()
+s = change(s, '                if pill(ui, crate::tr!("nav-upload-music"), Some(icon::UPLOAD), true).clicked() {', '                #[cfg(target_os = "android")]\n                ui.label("Android: file import not available yet");\n                #[cfg(not(target_os = "android"))]\n                if pill(ui, crate::tr!("nav-upload-music"), Some(icon::UPLOAD), true).clicked() {')
+s = change(s, '            if pill(ui, tr!("settings-change"), None, false).clicked() {\n                crate::downloads::pick_folder(ui.ctx());', '            #[cfg(target_os = "android")]\n            ui.label("Android: private app storage");\n            #[cfg(not(target_os = "android"))]\n            if pill(ui, tr!("settings-change"), None, false).clicked() {\n                crate::downloads::pick_folder(ui.ctx());')
+s = change(s, '            if pill(ui, tr!("settings-open"), Some(icon::FOLDER_OPEN), false).clicked() {\n                crate::downloads::open_folder();', '            #[cfg(not(target_os = "android"))]\n            if pill(ui, tr!("settings-open"), Some(icon::FOLDER_OPEN), false).clicked() {\n                crate::downloads::open_folder();')
+s = change(s, '                if pill(ui, crate::tr!("nav-open-folder"), Some(icon::FOLDER_OPEN), false).clicked() {\n                    crate::downloads::open_folder();', '                #[cfg(not(target_os = "android"))]\n                if pill(ui, crate::tr!("nav-open-folder"), Some(icon::FOLDER_OPEN), false).clicked() {\n                    crate::downloads::open_folder();')
+pages.write_text(s)
+dialogs = root / "src/ui/dialogs.rs"
+s = dialogs.read_text()
+s = change(s, '                            Some(CoverPick::Change) => self.pick_cover(ui.ctx(), id.clone()),', '                            Some(CoverPick::Change) => {\n                                #[cfg(not(target_os = "android"))]\n                                self.pick_cover(ui.ctx(), id.clone());\n                                #[cfg(target_os = "android")]\n                                self.toast("Android: image picker not available yet".to_owned());\n                            },')
+dialogs.write_text(s)
 # A new Android resource only; existing upstream UI assets remain intact.
 import shutil
 icon = Path(__file__).resolve().parent.parent / "res/mipmap-anydpi/ic_launcher.xml"

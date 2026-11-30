@@ -19,3 +19,6 @@ QuickJS progressed after bindgen. The next failure was muda (desktop menu backen
 
 ## Compile check #3
 The build passed the previous QuickJS and desktop-menu blockers and reached eframe 0.37. AccessKit requires Android GameActivity, whereas our APK target uses NativeActivity. Disable that feature in the generated Android manifest's Cargo configuration only; original desktop sources and graphical UI remain. Android screen-reader accessibility is not available in this initial port and needs a future platform integration.
+
+## Compile check #4
+The AccessKit conflict is resolved. rfd 0.17.2 has no Android file/folder dialog backend. Restrict it to desktop, use private app storage for the existing downloads module, and explicitly mark local upload, playlist image selection and custom download folder picking as unavailable on Android until a Storage Access Framework bridge is implemented. Original pages and underlying download/playback code remain; runtime behavior is unverified.
