@@ -487,3 +487,265 @@ s = change(s, 'ui.add_space(((content.height()-side-142.0)*0.25).max(0.0));', 'u
 s = change(s, '            ui.add_space(10.0);\n            ui.label(egui::RichText::new(&track.title).font(theme::bold(23.0))', '            ui.add_space(16.0);\n            ui.label(egui::RichText::new(&track.title).font(theme::bold(24.0))')
 s = change(s, '        ui.painter().rect_filled(cell,10.0,theme::glass(if active {0.23} else {0.10}));','        ui.painter().circle_filled(cell.center(),18.0,theme::glass(if active {0.20} else {0.06}));')
 np.write_text(s)
+
+# Music Mha - next mobile release
+MHA_STATS = "\nuse crate::model::Track;\nuse std::{collections::HashMap,path::PathBuf,time::Instant};\n#[derive(Clone,serde::Serialize,serde::Deserialize)]\nstruct Count {track:Track,plays:u64}\npub struct Stats {\n    path:PathBuf, counts:HashMap<String,Count>, pub top:Vec<Track>,\n    id:Option<String>, last:Option<(u64,u64,Instant,bool)>, listened:f64, counted:bool,\n}\nimpl Stats{\n    pub fn load(path:PathBuf)->Self{\n        let counts=std::fs::read(&path).ok().and_then(|v|serde_json::from_slice(&v).ok()).unwrap_or_default();\n        let mut s=Self{path,counts,top:Vec::new(),id:None,last:None,listened:0.,counted:false};\n        s.rebuild();s\n    }\n    fn rebuild(&mut self){\n        let mut rows:Vec<_>=self.counts.values().collect();\n        rows.sort_by(|a,b|b.plays.cmp(&a.plays).then_with(||a.track.id.cmp(&b.track.id)));\n        self.top=rows.into_iter().take(100).map(|c|c.track.clone()).collect();\n    }\n    pub fn reset(&mut self){self.id=None;self.last=None;self.listened=0.;self.counted=false;}\n    pub fn count(&self,id:&str)->u64{self.counts.get(id).map_or(0,|c|c.plays)}\n    pub fn tick(&mut self,track:Option<Track>,generation:u64,pos:u64,playing:bool)->Option<Track>{\n        let Some(track)=track else {self.last=None;return None};\n        if self.id.as_deref()!=Some(track.id.as_str()){self.reset();self.id=Some(track.id.clone());}\n        let now=Instant::now();\n        if let Some((g,prev,at,was_playing))=self.last.take(){\n            let dt=now.duration_since(at).as_secs_f64();\n            let advance=pos.saturating_sub(prev) as f64/1000.;\n            // Count real elapsed listening, not seeks, buffering, pauses or a suspended UI.\n            if g==generation && playing && was_playing && dt<=1.5 && pos>prev && advance<=dt*4.+0.15{\n                self.listened+=dt.min(advance);\n            }\n        }\n        self.last=Some((generation,pos,now,playing));\n        if self.counted||self.listened<20.0{return None}\n        self.counted=true;\n        let count=self.counts.entry(track.id.clone()).or_insert(Count{track:track.clone(),plays:0});\n        count.track=track.clone();count.plays=count.plays.saturating_add(1);\n        self.rebuild();\n        let save=(||->anyhow::Result<()>{\n            let bytes=serde_json::to_vec(&self.counts)?;\n            let tmp=self.path.with_extension(\"tmp\");\n            std::fs::write(&tmp,bytes)?;std::fs::rename(tmp,&self.path)?;Ok(())\n        })();\n        if let Err(e)=save{log::warn!(\"Music Mha: could not save play counts: {e:#}\");}\n        Some(track)\n    }\n}\n"
+MHA_STORAGE = "\nstatic MHA_LIMIT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(50);\npub fn limit_gb()->u64{MHA_LIMIT.load(std::sync::atomic::Ordering::Relaxed)}\npub fn set_limit_gb(gb:u64){MHA_LIMIT.store(gb.clamp(1,500),std::sync::atomic::Ordering::Relaxed);}\npub fn used_bytes()->u64{\n    let paths:HashSet<PathBuf>=STATE.read().unwrap().index.values().map(|e|e.path.clone()).collect();\n    paths.iter().filter_map(|p|std::fs::metadata(p).ok().map(|m|m.len())).fold(0,u64::saturating_add)\n}\nfn mha_quota(incoming:u64,replacing:u64)->anyhow::Result<()>{\n    if cfg!(target_os=\"android\") && used_bytes().saturating_sub(replacing).saturating_add(incoming)>limit_gb()*1_000_000_000{\n        anyhow::bail!(\"Music Mha: límite de almacenamiento alcanzado\");\n    }\n    Ok(())\n}\n#[cfg(target_os=\"android\")]\npub fn allowed_folder(path:&Path)->bool{\n    if !path.is_absolute()||path.components().any(|c|matches!(c,std::path::Component::ParentDir)){return false;}\n    let inside=|base:&Path|path!=base&&path.starts_with(base);\n    inside(&crate::data_dir())||crate::ANDROID_EXTERNAL_DIR.get().is_some_and(|p|inside(p))\n}\n"
+MHA_COMPACT = "\npub fn compact_begin(ui:&mut Ui,n:usize){\n    let width=((ui.available_width()-4.0*n.saturating_sub(1) as f32-1.0)/n.max(1) as f32).max(1.0);\n    ui.spacing_mut().item_spacing.x=4.0;\n    ui.data_mut(|d|d.insert_temp(egui::Id::unique(\"mha-list-action-width\"),width));\n}\npub fn compact_end(ui:&Ui){ui.data_mut(|d|d.insert_temp(egui::Id::unique(\"mha-list-action-width\"),0.0_f32));}\npub fn compact_active(ui:&Ui)->bool{compact_width(ui).is_some()}\nfn compact_width(ui:&Ui)->Option<f32>{\n    ui.data(|d|d.get_temp::<f32>(egui::Id::unique(\"mha-list-action-width\"))).filter(|w|*w>0.0)\n}\nfn compact_button(ui:&mut Ui,width:f32,label:&str,glyph:char,primary:bool)->Response{\n    let (r,hit)=ui.allocate_exact_size(vec2(width,38.0),Sense::click());\n    let hit=named(hit,label).on_hover_text(label);\n    let fg=if primary{theme::on_text()}else{theme::text()};\n    ui.painter().rect_filled(r.shrink(1.0),10.0,if primary{theme::text()}else{theme::glass(if hit.is_pointer_button_down_on(){0.23}else{0.10})});\n    icon_at(ui,r.center(),glyph,19.0_f32.min(width*0.56),fg);\n    hit\n}\n"
+MHA_LIST_TOOLS = "\nfn mha_list_tools(ui:&mut Ui,find:&mut ListFind,sel:&mut Selection,page:&Page,tracks:&[Track],acts:&mut Vec<Action>){\n    if !tracks.is_empty(){\n        ui.horizontal(|ui|{\n            let sorting=!find.holding(page)&&!sort_options(page).is_empty();\n            widgets::compact_begin(ui,3+usize::from(sorting));\n            if pill(ui,crate::tr!(\"ui-play\"),Some(icon::PLAY),true).clicked(){acts.push(play_all(find,page,tracks));}\n            if pill(ui,crate::tr!(\"ui-shuffle\"),Some(icon::SHUFFLE),false).clicked(){acts.push(Action::Shuffle(tracks.to_vec()));}\n            select_pill(ui,sel,page);\n            if sorting{sort_pill(ui,find,page);}\n            widgets::compact_end(ui);\n        });\n        ui.add_space(6.0);\n        find_field(ui,find,sel,page,tracks);\n    }\n}\nfn mha_desktop_setting(tab:SettingsTab)->bool{\n    cfg!(target_os=\"android\") && matches!(tab,SettingsTab::Mini|SettingsTab::Shortcuts|SettingsTab::Discord|SettingsTab::AppIcon)\n}\n"
+MHA_SETTINGS = "\n#[cfg(target_os=\"android\")]\nfn mha_download_settings(app:&mut App,ui:&mut Ui){\n    let current=crate::downloads::folder();\n    let folder_id=egui::Id::unique(\"mha-folder-draft\");\n    let base=crate::data_dir();\n    let external=crate::ANDROID_EXTERNAL_DIR.get().cloned();\n    let mut use_external=ui.data(|d|d.get_temp::<bool>(folder_id.with(\"external\"))).unwrap_or_else(||external.as_ref().is_some_and(|p|current.starts_with(p)));\n    let mut name=ui.data(|d|d.get_temp::<String>(folder_id)).unwrap_or_else(||current.file_name().map(|s|s.to_string_lossy().into_owned()).unwrap_or_else(||\"music\".to_owned()));\n    ui.label(\"Ubicación de nuevas descargas\");\n    ui.radio_value(&mut use_external,false,\"Almacenamiento privado interno\");\n    if external.is_some(){ui.radio_value(&mut use_external,true,\"Almacenamiento externo de la aplicación\");}else{use_external=false;}\n    ui.label(\"Nombre de carpeta\");\n    ui.text_edit_singleline(&mut name);\n    ui.data_mut(|d|{d.insert_temp(folder_id,name.clone());d.insert_temp(folder_id.with(\"external\"),use_external);});\n    if ui.button(\"Aplicar carpeta\").clicked(){\n        let name=name.trim();\n        if name.is_empty()||name==\".\"||name==\"..\"||name.contains(['/', '\\\\', '\\0']){\n            app.toast(\"Introduce un nombre de carpeta válido.\".to_owned());\n        }else{\n            let dir=if use_external{external.as_ref().unwrap_or(&base)}else{&base};\n            let dest=dir.join(name);\n            if crate::downloads::allowed_folder(&dest){\n                match std::fs::create_dir_all(&dest){\n                    Ok(())=>{crate::downloads::set_folder(dest);app.toast(\"Carpeta actualizada para nuevas descargas.\".to_owned());}\n                    Err(e)=>app.toast(format!(\"No se pudo crear la carpeta: {e}\")),\n                }\n            }\n        }\n    }\n    ui.label(egui::RichText::new(current.display().to_string()).size(12.0).color(theme::text_dim()));\n    ui.label(egui::RichText::new(\"Las descargas anteriores permanecen disponibles en su ubicación original.\").size(12.0).color(theme::text_dim()));\n    divider(ui);\n    let mut limit=crate::downloads::limit_gb();\n    ui.label(\"Límite de almacenamiento (GB)\");\n    if ui.add(egui::Slider::new(&mut limit,1..=500).suffix(\" GB\")).changed(){crate::downloads::set_limit_gb(limit);}\n    let now=ui.input(|i|i.time);\n    let id=egui::Id::unique(\"mha-download-usage\");\n    let (at,mut used)=ui.data(|d|d.get_temp::<(f64,u64)>(id)).unwrap_or((-10.0,0));\n    if now-at>=2.0{used=crate::downloads::used_bytes();ui.data_mut(|d|d.insert_temp(id,(now,used)));}\n    ui.label(format!(\"{:.2} GB utilizados de {} GB\",used as f64/1e9,limit));\n    ui.add(egui::ProgressBar::new((used as f64/(limit as f64*1e9)).clamp(0.,1.) as f32));\n    ui.label(\"Al alcanzar el límite no se guardan archivos nuevos; no se borran canciones automáticamente.\");\n    divider(ui);\n    ui.checkbox(&mut app.mobile_auto_download,\"Descargar canciones escuchadas (20 s)\");\n    ui.label(\"Actívalo solo para música que tienes autorización de guardar. No descarga archivos duplicados.\");\n    divider(ui);\n}\n"
+
+# Music Mha: mobile presentation, local listening statistics and bounded downloads.
+cargo = root / "Cargo.toml"
+s = cargo.read_text()
+s = change(s, 'label = "YTM Rust"', 'label = "Music Mha"')
+cargo.write_text(s)
+main = root / "src/main.rs"
+s = main.read_text()
+s = change(s, 'static ANDROID_DATA_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();', '''static ANDROID_DATA_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+#[cfg(target_os = "android")]
+static ANDROID_EXTERNAL_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();''')
+s = change(s, '    let _ = ANDROID_DATA_DIR.set(path);', '    let _ = ANDROID_DATA_DIR.set(path);\n    if let Some(p) = app.external_data_path() { let _ = ANDROID_EXTERNAL_DIR.set(p); }')
+s = change(s, '    let run = eframe::run_native(\n        "ytm-rs",', '    let run = eframe::run_native(\n        "Music Mha",')
+main.write_text(s)
+
+# Keep existing index and files, but validate stored Android folder paths and
+# enforce a byte quota before committing each file, including final tags.
+downloads = root / "src/downloads.rs"
+s = downloads.read_text()
+s = change(s, 'st.folder = if cfg!(target_os = "android") || folder.is_empty() { default_folder() } else { PathBuf::from(folder) };', '''st.folder = if folder.is_empty() { default_folder() } else { PathBuf::from(folder) };
+    #[cfg(target_os = "android")]
+    if !allowed_folder(&st.folder) { st.folder = default_folder(); }''')
+s = change(s, '    std::fs::create_dir_all(&folder)?;\n    // Opus comes as WebM', '''    let folder = if cfg!(target_os = "android") && per_list() {
+        // Existing entries stay where they are so a re-save doesn't orphan a file.
+        if let Some((path,_)) = &mine {
+            path.parent().map(Path::to_path_buf).unwrap_or(folder)
+        } else {
+            let artist = safe_name(t.artists.first().map(|a|a.name.as_str()).unwrap_or("Artista desconocido"),90);
+            let album = safe_name(t.album.as_ref().map(|a|a.name.as_str()).unwrap_or("Sin álbum"),90);
+            folder_for_artist_album(&root,&artist,&album)
+        }
+    } else { folder };
+    std::fs::create_dir_all(&folder)?;
+    // Opus comes as WebM''')
+# Root is moved by the existing None branch, so retain a clone before that match.
+s = change(s, '(None, None) => (root, None),', '(None, None) => (root.clone(), None),')
+s = change(s, '    std::fs::write(&part, &audio)?;\n    let tagged = match ext {', '''    let replacing=if mine.as_ref()==Some(&path){std::fs::metadata(&path).map_or(0,|m|m.len())}else{0};
+    mha_quota(audio.len() as u64,replacing)?;
+    std::fs::write(&part, &audio)?;
+    let tagged = match ext {''')
+s = change(s, '    std::fs::rename(&part, &path)?;\n    drop(_writing);', '''    if let Err(e)=mha_quota(std::fs::metadata(&part)?.len(),replacing){
+        let _=std::fs::remove_file(&part);
+        return Err(e);
+    }
+    std::fs::rename(&part, &path)?;
+    drop(_writing);''')
+downloads.write_text(s+MHA_STORAGE+'''
+fn folder_for_artist_album(root:&Path,artist:&str,album:&str)->PathBuf{
+    root.join(if artist.is_empty(){"Artista desconocido"}else{artist}).join(if album.is_empty(){"Sin álbum"}else{album})
+}
+''')
+(root / "src/ui/mobile_stats.rs").write_text(MHA_STATS)
+mod = root / "src/ui/mod.rs"
+s = mod.read_text()
+s = change(s, 'mod playback;', 'mod playback;\nmod mobile_stats;')
+s = change(s, '    Downloads,\n}\n\nimpl LibTab', '    Downloads,\n    Top100,\n}\n\nimpl LibTab')
+s = change(s, 'const ALL: [Self; 9]', 'const ALL: [Self; 10]')
+s = change(s, 'Self::History, Self::Uploads, Self::Downloads,', 'Self::History, Self::Uploads, Self::Downloads, Self::Top100,')
+s = change(s, '            Self::Downloads => crate::tr!("settings-downloads"),', '            Self::Downloads => crate::tr!("settings-downloads"),\n            Self::Top100 => "Top 100",')
+s = change(s, 'Page::Library(t) if !logged_in && *t != LibTab::Downloads => Page::Home,', 'Page::Library(t) if !logged_in && !matches!(t, LibTab::Downloads|LibTab::Top100) => Page::Home,')
+s = change(s, 'pub struct App {', 'pub struct App {\n    mobile_stats: mobile_stats::Stats,\n    mobile_auto_download: bool,')
+s = change(s, '        let mut app = Self {', '''        let mobile_stats=mobile_stats::Stats::load(backend.data_dir().join("mha-listening.json"));
+        crate::downloads::set_limit_gb(get("mha_limit_gb").and_then(|v|v.parse().ok()).unwrap_or(50));
+        let mut app = Self {
+            mobile_stats,
+            mobile_auto_download: get("mha_auto_download").is_some_and(|v|v=="1"),''')
+s = change(s, 'get("download_folder_per_list").is_some_and(|v| v == "1"),', 'get("download_folder_per_list").map_or(cfg!(target_os = "android"),|v|v=="1"),')
+s = change(s, '            Page::Library(_) if self.logged_in => Some(Req::Library),', '            Page::Library(LibTab::Top100) => None,\n            Page::Library(_) if self.logged_in => Some(Req::Library),')
+s = change(s, '            Page::Library(LibTab::Downloads) => true,', '            Page::Library(LibTab::Downloads | LibTab::Top100) => true,')
+s = change(s, '        self.pump(ctx, now);', '''        self.pump(ctx, now);
+        #[cfg(target_os = "android")]
+        {
+            let track=self.current().cloned();
+            let active=self.audio.status.started(self.generation)&&!self.buffering&&self.resume_at.is_none()&&self.seek_drag.is_none();
+            let pos=self.audio.status.position().as_millis() as u64;
+            if let Some(t)=self.mobile_stats.tick(track,self.generation,pos,active){
+                if self.mobile_auto_download && !crate::downloads::is_listed(&t) && !self.jam.guest(){
+                    self.actions.push(Action::Download(t));
+                }
+            }
+        }''')
+s = change(s, '        storage.set_string("download_folder_per_list", b(crate::downloads::per_list()));', '''        storage.set_string("download_folder_per_list", b(crate::downloads::per_list()));
+        storage.set_string("mha_limit_gb",crate::downloads::limit_gb().to_string());
+        storage.set_string("mha_auto_download",b(self.mobile_auto_download));''')
+s = change(s, 'return if self.np_open && self.current().is_some() { 128.0 } else { 76.0 };', 'return if self.mobile_inline_player() { 0.0 } else if self.np_open && self.current().is_some() { 128.0 } else { 76.0 };')
+s = change(s, '    fn bar_height(&self) -> f32 {', '''    fn mobile_inline_player(&self)->bool {
+        cfg!(target_os="android") && self.np_open && self.current().is_some() && self.np_tab != NpTab::Lyrics && self.shown_video().is_none()
+    }
+    fn bar_height(&self) -> f32 {''')
+s = change(s, '        if !self.fullscreen {\n            let pages = theme::set_mode(&ctx, bar_light);', '        if !self.fullscreen && !self.mobile_inline_player() {\n            let pages = theme::set_mode(&ctx, bar_light);')
+mod.write_text(s)
+
+playback = root / "src/ui/playback.rs"
+s = playback.read_text()
+s = change(s, '        let swap = std::mem::take(&mut self.resume_as_song) || swap;', '        let swap = std::mem::take(&mut self.resume_as_song) || swap;\n        if report && !swap && at.is_zero() { self.mobile_stats.reset(); }')
+s = change(s, '        self.generation = generation;', '        self.generation = generation;\n        self.mobile_stats.reset();')
+playback.write_text(s)
+find = root / "src/ui/find.rs"
+s = find.read_text()
+s = change(s, 'let w = ui.available_width().min(BOX_W);', 'let w = if cfg!(target_os="android") {ui.available_width()} else {ui.available_width().min(BOX_W)};')
+s = change(s, '        Page::Library(LibTab::Downloads) => "downloads",', '        Page::Library(LibTab::Downloads) => "downloads",\n        Page::Library(LibTab::Top100) => "mha-top100",')
+find.write_text(s)
+
+# Use compact action icons only within song lists, keeping original actions.
+widgets = root / "src/ui/widgets.rs"
+s = widgets.read_text()
+s = change(s, 'pub fn pill(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool) -> Response {\n', '''pub fn pill(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool) -> Response {
+    if let Some(w)=compact_width(ui) { return compact_button(ui,w,label,glyph.unwrap_or(icon::LIST_PLUS),primary); }
+''')
+s = change(s, 'pub fn more_pill(ui: &mut Ui, name: &str) -> Response {\n', '''pub fn more_pill(ui: &mut Ui, name: &str) -> Response {
+    if let Some(w)=compact_width(ui) {return compact_button(ui,w,name,icon::ELLIPSIS_VERTICAL,false);}
+''')
+widgets.write_text(s+MHA_COMPACT)
+
+pages = root / "src/ui/pages.rs"
+s = pages.read_text()
+s = change(s, 'let resp = pill(ui, &label, None, false);', 'let resp = pill(ui, &label, widgets::compact_active(ui).then_some(icon::LIST_MINUS), false);')
+s = change(s, 'let resp = ui.add_enabled_ui(!busy, |ui| pill(ui, &label, None, false)).inner;', 'let resp = ui.add_enabled_ui(!busy, |ui| {let glyph=widgets::compact_active(ui).then_some(icon::LIST_MINUS);pill(ui, &label, glyph, false)}).inner;')
+# Sorting joins the existing action row; the find box is below it at full width.
+s = change(s, '        ui.vertical(|ui| {\n            match page {\n                Page::Playlist(id) if !saved.is_empty() => saved_sort_pill(ui, find, page, id, saved, busy, sorting, acts),\n                _ => sort_pill(ui, find, page),\n            }\n            find_field(ui, find, sel, page, tracks);\n        });', '        find_field(ui, find, sel, page, tracks);')
+s = change(s, '                    let target = if is_album { Target::Album(id.to_owned()) } else { Target::Playlist(id.to_owned()) };\n                    play_pill', '''                    let target = if is_album { Target::Album(id.to_owned()) } else { Target::Playlist(id.to_owned()) };
+                    let has_sort=!find.holding(page)&&(!c.sorts.is_empty()||!sort_options(page).is_empty());
+                    if mobile {
+                        let save=app.logged_in&&!matches!(id,"LM"|"SE")&&(if is_album{c.save_id.is_some()}else{!c.owned});
+                        let n=3+2*usize::from(!tracks.is_empty())+usize::from(save)+usize::from(run.is_some()||downloaded||!tracks.is_empty())+usize::from(has_sort);
+                        widgets::compact_begin(ui,n);
+                    }
+                    play_pill''')
+# End of the more menu, before the row closes.
+s = change(s, '                    });\n                });\n                if beside {\n                    find_tools(ui, find, selection, page, tracks, &c.sorts, busy, sorting, acts, true);', '''                    });
+                    if mobile {
+                        if has_sort {
+                            match page{
+                                Page::Playlist(id) if !c.sorts.is_empty()=>saved_sort_pill(ui,find,page,id,&c.sorts,busy,sorting,acts),
+                                _=>sort_pill(ui,find,page),
+                            }
+                        }
+                        widgets::compact_end(ui);
+                    }
+                });
+                if beside {
+                    find_tools(ui, find, selection, page, tracks, &c.sorts, busy, sorting, acts, true);''')
+s = change(s, 'let beside = full >= BUTTONS_W + tools_w;', 'let beside = !mobile && full >= BUTTONS_W + tools_w;')
+s = change(s, '        Page::Library(LibTab::Downloads) => (crate::tr!("ui-newest-first"), true),', '        Page::Library(LibTab::Downloads) => (crate::tr!("ui-newest-first"), true),\n        Page::Library(LibTab::Top100) => ("Más escuchadas",false),')
+s = change(s, '        Page::Library(LibTab::Downloads) => app.downloads.as_deref().map(|d| (d, false)),', '        Page::Library(LibTab::Downloads) => app.downloads.as_deref().map(|d| (d, false)),\n        Page::Library(LibTab::Top100) => Some((app.mobile_stats.top.as_slice(),false)),')
+s = change(s, 'if !app.logged_in && tab != LibTab::Downloads {', 'if !app.logged_in && !matches!(tab,LibTab::Downloads|LibTab::Top100) {')
+s = change(s, 'LibTab::Songs | LibTab::Saved | LibTab::History | LibTab::Uploads | LibTab::Downloads => unreachable!(),', 'LibTab::Songs | LibTab::Saved | LibTab::History | LibTab::Uploads | LibTab::Downloads | LibTab::Top100 => unreachable!(),')
+s = change(s, '                    LibTab::Downloads=>(icon::DOWNLOAD,t.label()),', '                    LibTab::Downloads=>(icon::DOWNLOAD,t.label()),\n                    LibTab::Top100=>(icon::HISTORY,t.label()),')
+s = change(s, '    match tab {\n        LibTab::History => {', '''    match tab {
+        LibTab::Top100 => {
+            ui.label(RichText::new("Mis Top 100").font(theme::bold(22.0)).color(theme::text()));
+            ui.label(format!("{} canciones · Clasificación local",app.mobile_stats.top.len()));
+            let songs=app.mobile_stats.top.clone();
+            if songs.is_empty(){ui.label("Escucha una canción durante 20 segundos para comenzar.");return;}
+            mha_list_tools(ui,&mut app.find,&mut app.selection,&app.page,&songs,&mut app.actions);
+            ui.add_space(8.0);
+            list(ui,&rows,&app.liked,&songs,true,|i,_|Some(i+1),ListCtx{sel:&mut app.selection,find:&app.find,drag:&mut app.row_drag,movable:false,page:&app.page,own:false},&mut app.actions);
+        }
+        LibTab::History => {''')
+s = change(s, '            ui.horizontal_wrapped(|ui| find_box_right(ui, &mut app.find, &mut app.selection, &app.page, h));', '            if cfg!(target_os="android"){mha_list_tools(ui,&mut app.find,&mut app.selection,&app.page,h,&mut app.actions);}else{ui.horizontal_wrapped(|ui| find_box_right(ui, &mut app.find, &mut app.selection, &app.page, h));}')
+# Existing library rows are still available to desktop. On Android use one
+# compact row and a full-width find field for downloads, liked and saved songs.
+a=s.index('        LibTab::Downloads => {\n            let Some(songs)')
+b=s.index('            // Side by side',a)
+old=s[a:b]
+start=old.index('            ui.horizontal_wrapped(')
+s=s[:a]+old[:start]+'''            if cfg!(target_os="android"){
+                mha_list_tools(ui,&mut app.find,&mut app.selection,&app.page,songs,&mut app.actions);
+            }else{
+'''+old[start:]+'''            }
+'''+s[b:]
+a=s.index('            if !liked.is_empty() {',s.index('        LibTab::Songs | LibTab::Saved => {'))
+b=s.index('            list(ui, &rows, &app.liked, liked,',a)
+old=s[a:b]
+s=s[:a]+'''            if cfg!(target_os="android"){
+                mha_list_tools(ui,&mut app.find,&mut app.selection,&app.page,liked,&mut app.actions);
+            }else{
+'''+old+'''            }
+'''+s[b:]
+a=s.index('        LibTab::Uploads => {',s.index('fn library(app:'))
+b=s.index('            ui.add_space(6.0);',a)
+old=s[a:b]; start=old.index('            ui.horizontal_wrapped(')
+s=s[:a]+old[:start]+'''            if cfg!(target_os="android"){
+                if let Some(up)=&app.uploads{
+                    mha_list_tools(ui,&mut app.find,&mut app.selection,&app.page,up,&mut app.actions);
+                }
+            }else{
+'''+old[start:]+'''            }
+'''+s[b:]
+# Remove desktop-only categories in both navigation and search.
+s = change(s, '            for &tab in tabs {\n                let selected', '            for &tab in tabs {\n                if mha_desktop_setting(tab){continue;}\n                let selected')
+s = change(s, '                for tab in SettingsTab::ALL {\n                    FILTER', '                for tab in SettingsTab::ALL {\n                    if mha_desktop_setting(tab){continue;}\n                    FILTER')
+s = change(s, 'fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {\n', 'fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {\n    if mha_desktop_setting(tab){return;}\n')
+s = change(s, '            settings_window(app, ui);', '            if !cfg!(target_os="android"){settings_window(app, ui);}')
+s = change(s, '            settings_updates(app, ui);', '            if !cfg!(target_os="android"){settings_updates(app, ui);}')
+s = change(s, '        let folder = crate::downloads::folder().display().to_string();\n        setting_row(ui, tr!("settings-download-folder"), Some(&folder), |ui| {', '''        #[cfg(target_os="android")]
+        mha_download_settings(app,ui);
+        #[cfg(not(target_os="android"))]
+        {
+        let folder = crate::downloads::folder().display().to_string();
+        setting_row(ui, tr!("settings-download-folder"), Some(&folder), |ui| {''')
+s = change(s, '        });\n        divider(ui);\n        setting_row(ui, tr!("settings-download-liked"),', '        });\n        }\n        divider(ui);\n        setting_row(ui, tr!("settings-download-liked"),')
+s = change(s, 'setting_row(ui, tr!("settings-folder-per-list"), Some(tr!("settings-folder-per-list-desc")), |ui| {', 'setting_row(ui, if cfg!(target_os="android"){"Carpetas por artista y álbum"}else{tr!("settings-folder-per-list")}, Some(if cfg!(target_os="android"){"Artista / Álbum / Canción (nuevas descargas)"}else{tr!("settings-folder-per-list-desc")}), |ui| {')
+pages.write_text(s+MHA_LIST_TOOLS+MHA_SETTINGS)
+
+# Scrollable player: artwork, actions, animated transport and the original
+# queue are in the same vertical scroll area. Lyrics keep a fixed transport.
+shell = root / "src/ui/shell.rs"
+s = shell.read_text()
+s = change(s, 'fn mobile_full_transport(app: &mut App, ui: &mut Ui) {','pub(super) fn mobile_full_transport(app: &mut App, ui: &mut Ui) {')
+a=s.index('pub fn queue_list(')
+b=s.index('\n}',a)+2
+part=s[a:b]
+part=change(part,'    area.show(ui, |ui| {','    let mut draw = |ui: &mut Ui| {')
+part=change(part,'    });\n    ui.data_mut(|d| d.insert_temp(egui::Id::unique("in-queue"), false));','    };\n    if salt=="android-player-scroll" { draw(ui); } else { area.show(ui,draw); }\n    ui.data_mut(|d| d.insert_temp(egui::Id::unique("in-queue"), false));')
+s=s[:a]+part+s[b:]
+shell.write_text(s)
+np = root / "src/ui/nowplaying.rs"
+s = np.read_text()
+s = change(s,'            if t >= 1.0 {\n                super::bar_swipe::swipe(app, ctx, rect, "now-playing", Some(sheet_id));','            if t >= 1.0 && !cfg!(target_os="android") {\n                super::bar_swipe::swipe(app, ctx, rect, "now-playing", Some(sheet_id));')
+# Map former queue-tab requests to the new position below the transport.
+s = change(s, '        let head = Rect::from_min_size(area.min, vec2(area.width(), 88.0));', '''        if app.np_tab==NpTab::UpNext{
+            app.np_tab=NpTab::Art;
+            ui.data_mut(|d|d.insert_temp(egui::Id::unique("mha-scroll-queue"),true));
+        }
+        let head = Rect::from_min_size(area.min, vec2(area.width(), 88.0));''')
+a=s.index('            for (tab, label) in [(NpTab::Art, if crate::i18n::current()')
+b=s.index('                if ui.selectable_label',a)
+s=s[:a]+'''            for (tab, label) in [(NpTab::Art, if crate::i18n::current().starts_with("es") {"Reproductor"}else{"Player"}),(NpTab::Lyrics,crate::tr!("settings-lyrics"))] {
+'''+s[b:]
+s = change(s, '                _=>app.np_tab=NpTab::UpNext,', '                _=>{app.np_tab=NpTab::Art;ui.data_mut(|d|d.insert_temp(egui::Id::unique("mha-scroll-queue"),true));},')
+s = change(s, '        let side=(w-42.0).min(content.height()-162.0).max(48.0).min(w);\n        child.vertical_centered(|ui|{', '''        let side=(w*0.72).min(250.0).max(48.0).min(w);
+        egui::ScrollArea::vertical().id_salt("mha-player-scroll").auto_shrink(false).show(&mut child,|child|{
+        child.vertical_centered(|ui|{''')
+s = change(s, '            ui.add_space(((content.height()-side-150.0)*0.35).clamp(0.0,32.0));', '            ui.add_space(6.0);')
+s = change(s, '        mobile_song_actions(app,&mut child,track);\n        return;', '''        mobile_song_actions(app,child,track);
+        child.add_space(4.0);
+        let (transport,_)=child.allocate_exact_size(vec2(child.available_width(),113.0),Sense::hover());
+        let mut bar=child.new_child(egui::UiBuilder::new().max_rect(transport));
+        bar.set_clip_rect(transport.intersect(child.clip_rect()));
+        super::shell::mobile_full_transport(app,&mut bar);
+        child.add_space(12.0);
+        child.separator();
+        child.add_space(6.0);
+        let title=child.label(egui::RichText::new(crate::tr!("ui-up-next")).font(theme::bold(20.0)).color(theme::text()));
+        let jump=child.data(|d|d.get_temp::<bool>(egui::Id::unique("mha-scroll-queue"))).unwrap_or(false);
+        if jump{title.scroll_to_me(Some(egui::Align::Min));child.data_mut(|d|d.insert_temp(egui::Id::unique("mha-scroll-queue"),false));}
+        super::shell::queue_list(app,child,"android-player-scroll");
+        child.add_space(20.0);
+        });
+        return;''')
+# Only use the desktop fallback on tiny or landscape windows where the fixed
+# transport is still present; the normal portrait path is entirely scrollable.
+s = change(s, '    if content.height()<120.0 || (content.width()>content.height()*1.65 && app.np_tab==NpTab::Art){', '    if !app.mobile_inline_player() && (content.height()<120.0 || (content.width()>content.height()*1.65 && app.np_tab==NpTab::Art)){')
+np.write_text(s)
