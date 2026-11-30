@@ -36,14 +36,49 @@ jobs:
           rustup target add aarch64-linux-android
           cargo install cargo-apk --locked
       - name: Build signed debug APK
-        run: cargo apk build
-      - name: Verify APK signature
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
-          APK=$(find target -name '*.apk' -print -quit)
-          test -n "$APK"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          cargo apk build
+      - name: Locate generated APK
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          set -euo pipefail
+          TARGET_DIR=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+          echo "Cargo target directory: $TARGET_DIR"
+          find "$GITHUB_WORKSPACE" -type f -iname '*.apk' -print
+          APK=$(find "$TARGET_DIR" -type f -name 'ytm-rs-android-prototype.apk' -print -quit)
+          if [ -z "$APK" ]; then
+            mapfile -t APKS < <(find "$TARGET_DIR" -type f -iname '*.apk')
+            if [ "${#APKS[@]}" -ne 1 ]; then
+              echo "::error::Expected exactly one APK; found ${#APKS[@]} in $TARGET_DIR"
+              exit 1
+            fi
+            APK="${APKS[0]}"
+          fi
+          echo "APK_INPUT=$APK" >> "$GITHUB_ENV"
+          ls -lh "$APK"
+      - name: Verify or repair debug APK signature
+        run: |
+          set -euo pipefail
+          TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$TOOLS/apksigner"
           mkdir -p dist
-          cp "$APK" dist/ytm-rs-android-prototype-arm64.apk
+          OUT="$GITHUB_WORKSPACE/dist/ytm-rs-android-prototype-arm64.apk"
+          if "$TOOLS/apksigner" verify --verbose "$APK_INPUT"; then
+            cp "$APK_INPUT" "$OUT"
+          else
+            echo "Initial verification failed; aligning and signing with a debug key."
+            KEY="$RUNNER_TEMP/ytm-debug.keystore"
+            keytool -genkeypair -noprompt -keystore "$KEY" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug,O=Android,C=US'
+            "$TOOLS/zipalign" -P 16 -f 4 "$APK_INPUT" "$RUNNER_TEMP/aligned.apk"
+            "$TOOLS/apksigner" sign --ks "$KEY" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$OUT" "$RUNNER_TEMP/aligned.apk"
+          fi
+          "$TOOLS/apksigner" verify --verbose --print-certs "$OUT"
+          "$TOOLS/aapt" dump badging "$OUT"
+          python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert any(n.startswith("lib/arm64-v8a/") and n.endswith(".so") for n in z.namelist()), "Missing ARM64 native library"' "$OUT"
+          sha256sum "$OUT"
       - uses: actions/upload-artifact@v4
         with:
           name: YTM-Rust-Android-prototype-ARM64
