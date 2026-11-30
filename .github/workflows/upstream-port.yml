@@ -1,0 +1,65 @@
+name: Full upstream Android port - compile check
+on:
+  push:
+    branches: [port-upstream]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  full-source-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Fetch complete original application
+        run: |
+          git init upstream
+          git -C upstream remote add origin https://github.com/grapedjuice/ytm-rs.git
+          git -C upstream fetch --depth=1 origin 36fce0220f93b44c2faa0b5a9e34e61fe7b191fa
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = "36fce0220f93b44c2faa0b5a9e34e61fe7b191fa"
+          git -C upstream submodule update --init --recursive
+          python3 port/prepare_upstream.py upstream
+          git -C upstream diff > "$RUNNER_TEMP/android-port.patch"
+      - name: Configure Android Rust toolchain
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          MANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$MANAGER" ]; then MANAGER=$(find "$SDK/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1); fi
+          test -x "$MANAGER"
+          set +o pipefail
+          yes | "$MANAGER" --sdk_root="$SDK" --licenses >/dev/null
+          set -o pipefail
+          "$MANAGER" --sdk_root="$SDK" 'ndk;28.2.13676358'
+          NDK="$SDK/ndk/28.2.13676358"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$BIN/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
+          echo "CC_aarch64_linux_android=$BIN/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_linux_android=$BIN/aarch64-linux-android26-clang++" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$BIN/llvm-ar" >> "$GITHUB_ENV"
+          echo "RANLIB_aarch64_linux_android=$BIN/llvm-ranlib" >> "$GITHUB_ENV"
+          echo "$BIN" >> "$GITHUB_PATH"
+          rustup update stable
+          rustup default stable
+          rustup target add aarch64-linux-android
+      - name: Check actual upstream application for ARM64 Android
+        working-directory: upstream
+        run: |
+          set -o pipefail
+          cargo check --lib --target aarch64-linux-android 2>&1 | tee "$RUNNER_TEMP/upstream-android-build.log"
+      - name: Upload compile diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-android-diagnostics
+          path: |
+            ${{ runner.temp }}/upstream-android-build.log
+            ${{ runner.temp }}/android-port.patch
+          if-no-files-found: warn

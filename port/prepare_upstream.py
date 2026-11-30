@@ -1,0 +1,82 @@
+"""Prepare a first Android compilation of the COMPLETE upstream source tree.
+Run with the path to an exact checkout of the upstream revision. No mock UI.
+This is a work-in-progress compile target, not a supported release.
+"""
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+def change(s, before, after):
+    if s.count(before) != 1:
+        raise RuntimeError(f"Unexpected upstream source: {before[:100]}")
+    return s.replace(before, after, 1)
+cargo = root / "Cargo.toml"
+s = cargo.read_text()
+s = change(s, 'edition = "2024"\n', 'edition = "2024"\nautobins = false\n')
+s = change(s, '[dependencies]\n', '[lib]\npath = "src/main.rs"\ncrate-type = ["cdylib"]\n\n[dependencies]\n')
+s = change(s, '"persistence", "wayland", "x11"]', '"persistence", "android-native-activity"]')
+s += """
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+android_logger = "0.15"
+openssl = { version = "0.10", features = ["vendored"] }
+
+[package.metadata.android]
+package = "com.hacktex.ytmrs.port"
+apk_name = "ytm-rs-android-port"
+build_targets = ["aarch64-linux-android"]
+resources = "android-res"
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 35
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[package.metadata.android.application]
+label = "YTM Rust"
+icon = "@mipmap/ic_launcher"
+theme = "@android:style/Theme.DeviceDefault.NoActionBar"
+"""
+cargo.write_text(s)
+main = root / "src/main.rs"
+s = main.read_text()
+s = change(s, 'fn main() -> eframe::Result {', '''static ANDROID_DATA_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
+    let Some(path) = app.internal_data_path() else {
+        log::error!("Android private data directory unavailable");
+        return;
+    };
+    let _ = ANDROID_DATA_DIR.set(path);
+    if let Err(err) = run_android(app) {
+        log::error!("YTM upstream Android startup: {err}");
+    }
+}
+
+#[cfg(target_os = "android")]
+fn run_android(app: winit::platform::android::activity::AndroidApp) -> eframe::Result {''')
+# Keep the actual upstream UI, theme, backend, and audio creation in this function.
+# Desktop process hand-off is not part of Android lifecycle.
+start = s.index("    // The updater's helper")
+end = s.index("    stream::init_dev_hooks();", start)
+s = s[:start] + s[end:]
+s = change(s, 'let background = std::env::var_os("YTM_BACKGROUND").is_some();', 'let background = false;')
+s = change(s, '.with_inner_size(DEFAULT_SIZE)\n        .with_min_inner_size(MIN_SIZE)', '.with_inner_size([400.0, 760.0])')
+s = change(s, 'let options = eframe::NativeOptions {\n        viewport,', 'let options = eframe::NativeOptions {\n        android_app: Some(app),\n        viewport,')
+s = change(s, 'pub fn data_dir() -> std::path::PathBuf {\n', 'pub fn data_dir() -> std::path::PathBuf {\n    if let Some(dir) = ANDROID_DATA_DIR.get() { return dir.clone(); }\n')
+# Avoid launching desktop executable processes on renderer failure.
+start = s.index("    if let Err(error) = &run {")
+end = s.index("\n    run\n}", start)
+s = s[:start] + s[end:]
+main.write_text(s)
+# A new Android resource only; existing upstream UI assets remain intact.
+import shutil
+icon = Path(__file__).resolve().parent.parent / "res/mipmap-anydpi/ic_launcher.xml"
+dest = root / "android-res/mipmap-anydpi/ic_launcher.xml"
+dest.parent.mkdir(parents=True, exist_ok=True)
+shutil.copyfile(icon, dest)
+print("Prepared complete upstream Android target. Desktop integration adapters are still required.")
