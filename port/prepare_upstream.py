@@ -372,3 +372,116 @@ s = change(s, '            if ui.button(crate::tr!("ui-close-now-playing")).clic
 s = change(s, '        let bottom = (h.min_rect().bottom() + 8.0).max(area.top() + 82.0);', '        let bottom = (h.min_rect().bottom() + 6.0).max(area.top() + 70.0);')
 s = change(s, '        let no_lyrics = app.no_lyrics() || video_mode;\n        np_content(app, ui, content, &track, video.as_ref(), false, no_lyrics, now);', '        mobile_np_content(app,ui,content,&track,video.as_ref(),now);')
 np.write_text(s + MOBILE_NP_CONTENT)
+
+MOBILE_LIBRARY_TABS = "\n#[cfg(target_os = \"android\")]\nfn mobile_library_tabs(app:&mut App,ui:&mut Ui,tab:LibTab){\n    let tabs:Vec<_>=LibTab::ALL.into_iter().filter(|t|app.show_podcasts||*t!=LibTab::Podcasts).collect();\n    let gap=8.0;\n    let w=((ui.available_width()-2.0*gap)/3.0).max(1.0);\n    let es=crate::i18n::current().starts_with(\"es\");\n    for line in tabs.chunks(3){\n        ui.horizontal(|ui|{\n            ui.spacing_mut().item_spacing.x=gap;\n            for &t in line{\n                let (glyph,label)=match t{\n                    LibTab::Playlists=>(icon::LIST_MUSIC,if es{\"Listas\"}else{\"Playlists\"}),\n                    LibTab::Saved=>(icon::MUSIC,if es{\"Canciones\"}else{\"Songs\"}),\n                    LibTab::Songs=>(icon::HEART,if es{\"Me gusta\"}else{\"Liked\"}),\n                    LibTab::Albums=>(icon::DISC_3,t.label()),\n                    LibTab::Artists=>(icon::USERS,t.label()),\n                    LibTab::Podcasts=>(icon::MIC_VOCAL,t.label()),\n                    LibTab::History=>(icon::HISTORY,t.label()),\n                    LibTab::Uploads=>(icon::UPLOAD,t.label()),\n                    LibTab::Downloads=>(icon::DOWNLOAD,t.label()),\n                };\n                let (r,hit)=ui.allocate_exact_size(vec2(w,61.0),Sense::click());\n                let active=t==tab;\n                let color=if active{app.accent_color()}else{theme::text()};\n                ui.painter().rect_filled(r,12.0,theme::glass(if active{0.20}else{0.08}));\n                widgets::icon_at(ui,pos2(r.center().x,r.top()+20.0),glyph,22.0,color);\n                let g=widgets::galley(ui,label,theme::semibold(11.0),theme::text(),(w-6.0).max(1.0));\n                ui.painter().galley(pos2(r.center().x-g.size().x*0.5,r.top()+38.0),g,theme::text());\n                if hit.clicked(){\n                    if tab==t {app.refresh();}\n                    else {app.actions.push(Action::Go(Page::Library(t)));}\n                }\n            }\n        });\n        ui.add_space(gap);\n    }\n}\n"
+MOBILE_PROGRESS_WAVE = "\n#[cfg(target_os = \"android\")]\nfn mobile_progress_wave(app:&App,ui:&Ui,line:Rect,ratio:f32,animated:bool){\n    let fraction=ratio.clamp(0.0,1.0);\n    let end=line.left()+line.width()*fraction;\n    let color=app.accent_color();\n    let phase=ui.input(|i|i.time) as f32*6.0;\n    let amplitude=if animated{2.8}else{0.0};\n    let length=(end-line.left()).max(0.0);\n    if length>0.0{\n        let steps=((length/2.5).ceil() as usize).clamp(2,180);\n        let points:Vec<_>=(0..=steps).map(|i|{\n            let dx=length*i as f32/steps as f32;\n            let taper=(dx/8.0).min(1.0)*((length-dx)/8.0).min(1.0);\n            pos2(line.left()+dx,line.center().y+amplitude*taper*(dx*0.33-phase).sin())\n        }).collect();\n        ui.painter().add(egui::Shape::line(points,egui::Stroke::new(4.0,color)));\n    }\n    ui.painter().circle_filled(pos2(end,line.center().y),if animated{6.0}else{5.0},theme::text());\n    if animated{ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));}\n}\n"
+
+# Mobile v3: portrait detail pages, visual library and active transport.
+pages = root / "src/ui/pages.rs"
+s = pages.read_text()
+s = change(s, '    if let Some(h) = &app.home\n        && !h.chips.is_empty()', '    if !cfg!(target_os = "android") && let Some(h) = &app.home\n        && !h.chips.is_empty()')
+# Keep the original collection action handlers, editing, downloads, filters,
+# pagination, row selection and track list; change only header geometry.
+s = change(s, '    ui.horizontal_top(|ui| {\n        let (img, img_resp) = ui.allocate_exact_size(Vec2::splat(232.0),', '''    let mobile = cfg!(target_os = "android");
+    let header_w = ui.available_width();
+    let art_side = if mobile { (header_w * 0.68).min(236.0).max(1.0) } else { 232.0 };
+    let header_layout = if mobile { egui::Layout::top_down(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Min) };
+    ui.with_layout(header_layout, |ui| {
+        let (img, img_resp) = ui.allocate_exact_size(Vec2::splat(art_side),''')
+s = change(s, '        ui.add_space(26.0);\n        ui.vertical(|ui| {\n            let full = ui.available_width();\n            ui.add_space(24.0);', '''        ui.add_space(if mobile { 12.0 } else { 26.0 });
+        ui.vertical(|ui| {
+            let full = if mobile { header_w } else { ui.available_width() };
+            if mobile { ui.set_width(full); }
+            ui.add_space(if mobile { 0.0 } else { 24.0 });''')
+s = change(s, '                ui.label(RichText::new(kind.to_uppercase()).font(theme::semibold(12.0)).color(theme::text_dim()));', '                if !mobile { ui.label(RichText::new(kind.to_uppercase()).font(theme::semibold(12.0)).color(theme::text_dim())); }')
+s = change(s, 'theme::weighted(look.app.header_title_weight, look.app.header_title_px)', 'theme::weighted(look.app.header_title_weight, if mobile { 25.0 } else { look.app.header_title_px })')
+# On phones, the search and sorting controls use separate lines.
+s = change(s, '    let layout = if right { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };', '''    if cfg!(target_os = "android") {
+        ui.vertical(|ui| {
+            match page {
+                Page::Playlist(id) if !saved.is_empty() => saved_sort_pill(ui, find, page, id, saved, busy, sorting, acts),
+                _ => sort_pill(ui, find, page),
+            }
+            find_field(ui, find, sel, page, tracks);
+        });
+        return;
+    }
+    let layout = if right { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };''')
+# Artist titles must wrap rather than being painted past the right edge.
+s = change(s, 'let hero_h = (w * 0.34).clamp(240.0, 380.0);', 'let hero_h = if cfg!(target_os = "android") { (w * 0.53).clamp(110.0, 210.0) } else { (w * 0.34).clamp(240.0, 380.0) };')
+s = change(s, '    ui.painter().text(base - vec2(0.0, 44.0), Align2::LEFT_BOTTOM, &a.name, theme::bold(58.0), Color32::WHITE);', '''    if cfg!(target_os = "android") {
+        ui.add_space(8.0);
+        ui.label(RichText::new(&a.name).font(theme::bold(27.0)).color(theme::text()));
+    } else {
+        ui.painter().text(base - vec2(0.0, 44.0), Align2::LEFT_BOTTOM, &a.name, theme::bold(58.0), Color32::WHITE);
+    }''')
+s = change(s, '    ui.horizontal(|ui| {\n        ui.spacing_mut().item_spacing.x = 10.0;\n        play_pill(ui, acts, &Target::Artist', '    ui.horizontal_wrapped(|ui| {\n        ui.spacing_mut().item_spacing.x = 10.0;\n        play_pill(ui, acts, &Target::Artist')
+# Keep charts and real artwork shelves, remove text-only category selectors.
+start = s.index('        let id=ui.id().with(("mobile-mood-choice",idx));')
+end = s.index('            let (name,param)=&categories[i];',start)
+s = s[:start] + '        for i in 0..categories.len() {\n' + s[end:]
+# Load previews only near the viewport and at a limited rate; not every category at once.
+s = change(s, '            let label=browse_label(name);\n            let mut cards=Vec::<Card>::new();', '''            let label=browse_label(name);
+            let visible = ui.clip_rect().expand(260.0).contains(pos2(ui.clip_rect().center().x, ui.cursor().top()));
+            let mut cards=Vec::<Card>::new();''')
+s = change(s, '                }else if now>=app.mobile_mood_next{', '                }else if visible && now>=app.mobile_mood_next{')
+s = change(s, '                }else{ui.spinner();ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));}', '                }else if visible{ui.spinner();ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));}')
+# Keep every library destination, but replace long text chips with icon tiles.
+s = change(s, '    page_title(ui, tr!("nav-library"));\n    ui.add_space(12.0);\n    ui.horizontal_wrapped(|ui| {', '''    page_title(ui, tr!("nav-library"));
+    ui.add_space(8.0);
+    #[cfg(target_os = "android")]
+    mobile_library_tabs(app,ui,tab);
+    #[cfg(not(target_os = "android"))]
+    ui.horizontal_wrapped(|ui| {''')
+s = change(s, 'arrive::item(ui, g, k, 16.0, |ui| card(ui, &cards[i], CARD, false, pin, acts));', 'arrive::item(ui, g, k, 16.0, |ui| card(ui, &cards[i], if cfg!(target_os = "android") { CARD } else { CARD }, false, pin, acts));')
+# Use wrap for action rows in library (also helps small desktop windows).
+a = s.index('fn library(app:')
+b = s.index('// ------------------------------------------------------------------ settings',a)
+lib = s[a:b].replace('ui.horizontal(|ui| {','ui.horizontal_wrapped(|ui| {')
+lib = lib.replace('            ui.label(\n                RichText::new(crate::tr!("nav-offline-downloads"))','            if !cfg!(target_os = "android") { ui.label(\n                RichText::new(crate::tr!("nav-offline-downloads"))').replace('                    .color(theme::text_dim()),\n            );\n            ui.add_space(12.0);','                    .color(theme::text_dim()),\n            ); }\n            ui.add_space(12.0);')
+s = s[:a]+lib+s[b:]
+pages.write_text(s + MOBILE_LIBRARY_TABS)
+
+mod = root / "src/ui/mod.rs"
+s = mod.read_text()
+s = change(s, 'np_tab: if get("np_art").is_some_and(|v| v == "1") { NpTab::Art } else { NpTab::Lyrics },','np_tab: if cfg!(target_os = "android") || get("np_art").is_some_and(|v| v == "1") { NpTab::Art } else { NpTab::Lyrics },')
+s = change(s, 'return if self.np_open && self.current().is_some() { 112.0 } else { 76.0 };','return if self.np_open && self.current().is_some() { 128.0 } else { 76.0 };')
+mod.write_text(s)
+
+actions = root / "src/ui/actions.rs"
+s = actions.read_text()
+s = change(s, '        match a {\n            // Clicking the song', '''        #[cfg(target_os = "android")]
+        if !self.np_open && matches!(&self.page,Page::Home|Page::Explore|Page::Mood(_)|Page::Search(_)|Page::Album(_)|Page::Playlist(_)|Page::Artist(_)|Page::Library(_)) {
+            let selected = match &a {
+                Action::Play(tracks,i) | Action::PlayFound(tracks,i) => tracks.get(*i),
+                Action::Open(Target::Song(t)) => Some(t),
+                _ => None,
+            };
+            if selected.is_some_and(|t|!self.explicit_hidden(t)) {
+                self.np_tab = NpTab::Art;
+                self.np_open = true;
+            }
+        }
+        match a {
+            // Clicking the song''')
+s = change(s, '                    self.np_open = open;\n', '                    if cfg!(target_os = "android") && open && !self.np_open { self.np_tab = NpTab::Art; }\n                    self.np_open = open;\n')
+actions.write_text(s)
+
+shell = root / "src/ui/shell.rs"
+s = shell.read_text()
+s = change(s, 'app.locale.hl.starts_with("es") { "Juntos" }', 'crate::i18n::current().starts_with("es") { "Juntos" }')
+s = change(s, '        let x=line.left()+line.width()*pos/total;\n        ui.painter().rect_filled(Rect::from_min_max(line.min,pos2(x,line.bottom())),2.0,app.accent_color());\n        ui.painter().circle_filled(pos2(x,line.center().y),5.5,theme::text());', '        mobile_progress_wave(app,ui,line,pos/total,app.playing() && app.seek_drag.is_none());')
+s = change(s, '    let y=r.top()+73.0;', '    let y=r.top()+78.0;')
+s = change(s, 'Vec2::splat(w.min(62.0))', 'Vec2::splat(w.min(56.0))')
+shell.write_text(s + MOBILE_PROGRESS_WAVE)
+
+np = root / "src/ui/nowplaying.rs"
+s = np.read_text()
+s = change(s, '(NpTab::Art, "Portada")', '(NpTab::Art, if crate::i18n::current().starts_with("es") { "Reproductor" } else { "Player" })')
+s = s.replace('app.locale.hl.starts_with("es")','crate::i18n::current().starts_with("es")')
+# Use a balanced portrait cover with enough room for metadata and controls.
+s = change(s, 'let side=(w-28.0).min(content.height()-152.0).max(56.0).min(w);', 'let side=(w-42.0).min(content.height()-162.0).max(48.0).min(w);')
+s = change(s, 'ui.add_space(((content.height()-side-142.0)*0.25).max(0.0));', 'ui.add_space(((content.height()-side-150.0)*0.35).clamp(0.0,32.0));')
+s = change(s, '            ui.add_space(10.0);\n            ui.label(egui::RichText::new(&track.title).font(theme::bold(23.0))', '            ui.add_space(16.0);\n            ui.label(egui::RichText::new(&track.title).font(theme::bold(24.0))')
+s = change(s, '        ui.painter().rect_filled(cell,10.0,theme::glass(if active {0.23} else {0.10}));','        ui.painter().circle_filled(cell.center(),18.0,theme::glass(if active {0.20} else {0.06}));')
+np.write_text(s)
