@@ -653,7 +653,17 @@ s = change(s, '    match tab {\n        LibTab::History => {', '''    match tab 
             list(ui,&rows,&app.liked,&songs,true,|i,_|Some(i+1),ListCtx{sel:&mut app.selection,find:&app.find,drag:&mut app.row_drag,movable:false,page:&app.page,own:false},&mut app.actions);
         }
         LibTab::History => {''')
-s = change(s, '            ui.horizontal(|ui| find_box_right(ui, &mut app.find, &mut app.selection, &app.page, h));', '            if cfg!(target_os="android"){mha_list_tools(ui,&mut app.find,&mut app.selection,&app.page,h,&mut app.actions);}else{ui.horizontal(|ui| find_box_right(ui, &mut app.find, &mut app.selection, &app.page, h));}')
+# The history row has an expression closure (no braces), unlike the other
+# library rows. Accept exactly one of the known layout variants.
+history_rows = [
+    '            ui.horizontal(|ui| find_box_right(ui, &mut app.find, &mut app.selection, &app.page, h));',
+    '            ui.horizontal_wrapped(|ui| find_box_right(ui, &mut app.find, &mut app.selection, &app.page, h));',
+]
+history_matches = [row for row in history_rows if s.count(row) == 1]
+if len(history_matches) != 1:
+    raise RuntimeError("Unexpected history row: expected one layout variant")
+history_row = history_matches[0]
+s = change(s, history_row, '            if cfg!(target_os="android"){mha_list_tools(ui,&mut app.find,&mut app.selection,&app.page,h,&mut app.actions);}else{' + history_row.strip() + '}')
 # Existing library rows are still available to desktop. On Android use one
 # compact row and a full-width find field for downloads, liked and saved songs.
 a=s.index('        LibTab::Downloads => {\n            let Some(songs)')
