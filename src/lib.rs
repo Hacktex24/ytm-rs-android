@@ -11,11 +11,11 @@ fn android_main(app:winit::platform::android::activity::AndroidApp){
     let storage=app.internal_data_path().map(|p|p.join("favorites.json"));
     let options=eframe::NativeOptions{android_app:Some(app),renderer:eframe::Renderer::Glow,..Default::default()};
     if let Err(e)=eframe::run_native("YTM Rust",options,Box::new(move|cc|{
-        let mut style=(*cc.egui_ctx.style()).clone();
+        let mut style=(*cc.egui_ctx.global_style()).clone();
         style.visuals=egui::Visuals::dark();
         style.visuals.selection.bg_fill=egui::Color32::from_rgb(180,32,60);
         style.spacing.item_spacing=egui::vec2(8.,8.);
-        cc.egui_ctx.set_style(style);
+        cc.egui_ctx.set_global_style(style);
         Ok(Box::new(Mobile::new(storage.clone())))
     })){log::error!("YTM Android: {e}")}
 }
