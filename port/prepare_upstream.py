@@ -232,7 +232,8 @@ if True:
         h.horizontal(|ui| {
             if ui.button(crate::tr!("ui-close-now-playing")).clicked() { app.np_open = false; }
             let heard = app.playing_track().cloned().unwrap_or_else(|| track.clone());
-            options_menu(app, ui, &heard, app.np_tab == NpTab::Lyrics, false);
+            let lyrics_menu = app.np_tab == NpTab::Lyrics;
+            options_menu(app, ui, &heard, lyrics_menu, false);
         });
         h.horizontal_wrapped(|ui| {
             for (tab, label) in [(NpTab::Art, "Portada"), (NpTab::Lyrics, crate::tr!("settings-lyrics")), (NpTab::UpNext, crate::tr!("ui-up-next")), (NpTab::Comments, crate::tr!("player-comments"))] {
@@ -248,3 +249,26 @@ if True:
     }
 ''' + anchor)
     np.write_text(s)
+
+# Avoid expensive lyric-only blur/glow passes on mobile, but keep word timing,
+# line tracking, scrolling, accent color, and the album-art background.
+karaoke = root / "src/ui/karaoke.rs"
+s = karaoke.read_text()
+s = change(s, '                let cfg = Arc::new(soft);', '''                #[cfg(target_os = "android")]
+                {
+                    for table in [&mut soft.past, &mut soft.upcoming, &mut soft.past_lines, &mut soft.upcoming_lines] {
+                        for row in table.iter_mut() { row[1] = 0.0; }
+                    }
+                    soft.glow_rem = 0.0;
+                    soft.glow_alpha = 0.0;
+                    soft.long_glow_alpha = 0.0;
+                    soft.active_glow = None;
+                    soft.hover_glow = None;
+                    soft.aura = None;
+                    soft.blur_from = None;
+                    soft.word_shadow = None;
+                    soft.wobble = false;
+                    soft.wave.on = false;
+                }
+                let cfg = Arc::new(soft);''')
+karaoke.write_text(s)
