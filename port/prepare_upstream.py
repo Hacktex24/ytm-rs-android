@@ -40,6 +40,9 @@ label = "YTM Rust"
 icon = "@mipmap/ic_launcher"
 theme = "@android:style/Theme.DeviceDefault.NoActionBar"
 """
+# Desktop tray-icon depends on muda, which has no Android platform backend.
+s = change(s, 'tray-icon = "0.26.1"\n', '')
+s += '\n[target.\'cfg(not(target_os = "android"))\'.dependencies]\ntray-icon = "0.26.1"\n'
 cargo.write_text(s)
 main = root / "src/main.rs"
 s = main.read_text()
@@ -74,7 +77,40 @@ s = change(s, 'pub fn data_dir() -> std::path::PathBuf {\n', 'pub fn data_dir() 
 start = s.index("    if let Err(error) = &run {")
 end = s.index("\n    run\n}", start)
 s = s[:start] + s[end:]
+s = change(s, 'mod tray;', '#[cfg(not(target_os = "android"))]\nmod tray;\n#[cfg(target_os = "android")]\n#[path = "android_tray.rs"]\nmod tray;')
 main.write_text(s)
+# Android does not have a desktop tray. Return an explicit unsupported error
+# so upstream never hides its window behind a nonexistent icon.
+(root / "src/android_tray.rs").write_text("""//! Android platform adapter: desktop notification-area icons do not exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmd { Click, Toggle, PlayPause, Next, Prev, Recognize, Quit }
+#[derive(Debug)]
+pub struct Unsupported(pub String);
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Unsupported {}
+pub struct Tray;
+impl Tray {
+    pub fn new(_icon: &crate::appicon::Variant, _wake: impl Fn() + Send + Sync + Clone + 'static) -> anyhow::Result<Self> {
+        Err(Unsupported("Desktop tray is unavailable on Android; native media controls are not implemented yet.".to_owned()).into())
+    }
+    pub fn set_shown(&mut self, _shown: bool) {}
+    pub fn set_now(&mut self, _song: Option<(&str, &str)>, _playing: bool) {}
+}
+pub fn take() -> Vec<Cmd> { Vec::new() }
+pub fn double_click_time() -> std::time::Duration { std::time::Duration::from_millis(500) }
+""")
+ui = root / "src/ui/mod.rs"
+s = ui.read_text()
+s = change(s, 'close_to_tray: get("close_to_tray").is_some_and(|v| v == "1"),', 'close_to_tray: !cfg!(target_os = "android") && get("close_to_tray").is_some_and(|v| v == "1"),')
+ui.write_text(s)
+pages = root / "src/ui/pages.rs"
+s = pages.read_text()
+s = change(s, 'toggle(ui, &mut app.close_to_tray, tr!("settings-close-to-tray"));', 'ui.add_enabled_ui(!cfg!(target_os = "android"), |ui| { toggle(ui, &mut app.close_to_tray, tr!("settings-close-to-tray")); });')
+pages.write_text(s)
 # A new Android resource only; existing upstream UI assets remain intact.
 import shutil
 icon = Path(__file__).resolve().parent.parent / "res/mipmap-anydpi/ic_launcher.xml"

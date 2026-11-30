@@ -13,3 +13,6 @@ Remaining acceptance criteria:
 - Build/install tests, runtime verification, stable signing, corresponding GPL source.
 
 Desktop-only modules (tray, media integration, hotkeys, login windows, external process tools, notification/updates) require target-specific adapters, not silent mock behavior. Review and adapt these based on the compile log. Upstream license and notices must remain intact.
+
+## Compile check #2
+QuickJS progressed after bindgen. The next failure was muda (desktop menu backend). The Android adapter explicitly disables close-to-tray; original desktop implementation remains unchanged. Native notification/media session controls are still pending.
