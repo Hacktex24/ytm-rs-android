@@ -272,3 +272,103 @@ s = change(s, '                let cfg = Arc::new(soft);', '''                #[
                 }
                 let cfg = Arc::new(soft);''')
 karaoke.write_text(s)
+
+MOBILE_FULL_TRANSPORT = "\n#[cfg(target_os = \"android\")]\nfn mobile_full_transport(app: &mut App, ui: &mut Ui) {\n    let r = ui.max_rect().shrink2(vec2(14.0, 0.0));\n    let total = app.audio.status.duration().map(|d| d.as_secs_f32())\n        .or(app.current().and_then(|t| t.duration).map(|d| d as f32)).unwrap_or(0.0);\n    let pos = app.seek_drag.unwrap_or(app.audio.status.position_smooth().as_secs_f32()).clamp(0.0,total.max(0.0));\n    let seek = Rect::from_min_size(pos2(r.left(),r.top()+3.0),vec2(r.width(),27.0));\n    let hit = ui.interact(seek,ui.scope_id().with(\"mobile-full-seek\"),Sense::click_and_drag());\n    let line = Rect::from_center_size(seek.center(),vec2(seek.width(),4.0));\n    ui.painter().rect_filled(line,2.0,theme::glass(0.27));\n    if total>0.0 {\n        let x=line.left()+line.width()*pos/total;\n        ui.painter().rect_filled(Rect::from_min_max(line.min,pos2(x,line.bottom())),2.0,app.accent_color());\n        ui.painter().circle_filled(pos2(x,line.center().y),5.5,theme::text());\n        if (hit.clicked()||hit.dragged()||hit.drag_stopped()) && let Some(p)=hit.interact_pointer_pos() {\n            let at=((p.x-seek.left())/seek.width()).clamp(0.0,1.0)*total;\n            if hit.dragged() {app.seek_drag=Some(at);}\n            else {app.seek_drag=None;app.actions.push(Action::Seek(at));}\n        }\n        if hit.drag_stopped() && let Some(at)=app.seek_drag.take(){app.actions.push(Action::Seek(at));}\n    }\n    ui.painter().text(pos2(r.left(),r.top()+30.0),egui::Align2::LEFT_TOP,fmt_time(pos as u32),theme::regular(12.0),theme::text_dim());\n    ui.painter().text(pos2(r.right(),r.top()+30.0),egui::Align2::RIGHT_TOP,fmt_time(total as u32),theme::regular(12.0),theme::text_dim());\n    let w=r.width()/5.0;\n    let y=r.top()+73.0;\n    let btn=|i:usize|Rect::from_center_size(pos2(r.left()+(i as f32+0.5)*w,y),vec2(w.min(52.0),52.0));\n    if mobile_hit(ui,btn(0),\"full-shuffle\",icon::SHUFFLE,app.queue.shuffled()){app.toggle_shuffle();}\n    if mobile_hit(ui,btn(1),\"full-prev\",icon::SKIP_BACK,false){app.prev();}\n    let center=btn(2).center();\n    let play=Rect::from_center_size(center,Vec2::splat(w.min(62.0)));\n    if ui.interact(play,ui.scope_id().with(\"full-play\"),Sense::click()).clicked(){app.toggle();}\n    ui.painter().circle_filled(center,play.width()*0.5,Color32::WHITE);\n    let ink=Color32::from_rgb(20,20,22);\n    if app.playing(){for dx in [-5.0,5.0]{ui.painter().rect_filled(Rect::from_center_size(center+vec2(dx,0.0),vec2(5.0,22.0)),1.5,ink);}}\n    else{ui.painter().add(egui::Shape::convex_polygon(vec![center+vec2(-7.0,-12.0),center+vec2(12.0,0.0),center+vec2(-7.0,12.0)],ink,egui::Stroke::NONE));}\n    if mobile_hit(ui,btn(3),\"full-next\",icon::SKIP_FORWARD,false){app.next();}\n    let (glyph,on)=match app.queue.repeat {Repeat::Off=>(icon::REPEAT,false),Repeat::All=>(icon::REPEAT,true),Repeat::One=>(icon::REPEAT_1,true)};\n    if mobile_hit(ui,btn(4),\"full-repeat\",glyph,on){app.queue.repeat=app.queue.repeat.next();}\n}\n"
+MOBILE_NP_CONTENT = "\n#[cfg(target_os = \"android\")]\nfn mobile_song_actions(app: &mut App, ui: &mut Ui, track: &crate::model::Track) {\n    let heard=app.playing_track().cloned().unwrap_or_else(||track.clone());\n    let liked=app.heard_liked();\n    let downloaded=crate::downloads::file_for(&heard).is_some();\n    let w=ui.available_width();\n    let (r,_)=ui.allocate_exact_size(vec2(w,40.0),Sense::hover());\n    let items=[(icon::HEART,liked),(icon::DOWNLOAD,downloaded),(icon::LINK,false),(icon::LIST_MUSIC,app.np_tab==NpTab::UpNext)];\n    for (i,(glyph,active)) in items.into_iter().enumerate(){\n        let cell=Rect::from_center_size(pos2(r.left()+(i as f32+0.5)*w/4.0,r.center().y),vec2((w/4.0-8.0).min(54.0),36.0));\n        let resp=ui.interact(cell,ui.scope_id().with((\"mobile-song-action\",i)),Sense::click());\n        ui.painter().rect_filled(cell,10.0,theme::glass(if active {0.23} else {0.10}));\n        widgets::icon_at(ui,cell.center(),glyph,20.0,if active{app.accent_color()}else{theme::text()});\n        if resp.clicked(){\n            match i{\n                0=>{if let Some(a)=app.heard_like_action(!liked){app.actions.push(a);}},\n                1=>{if !downloaded{app.actions.push(Action::Download(heard.clone()));}},\n                2=>app.actions.push(Action::Share(crate::model::Target::Song(heard.clone()))),\n                _=>app.np_tab=NpTab::UpNext,\n            }\n        }\n    }\n}\n#[cfg(target_os = \"android\")]\nfn mobile_np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::Track, video: Option<&crate::model::Track>, now:f64) {\n    if content.height()<120.0 || (content.width()>content.height()*1.65 && app.np_tab==NpTab::Art){\n        let no_lyrics=app.no_lyrics()||video.is_some();\n        np_content(app,ui,content,track,video,false,no_lyrics,now);return;\n    }\n    if let Some(video)=video{\n        if app.np_tab==NpTab::Art {video_stage(app,ui,content,video);return;}\n    }else if app.video.take().is_some(){app.video_frame=None;app.glow=None;app.restore_art();}\n    let mut child=ui.new_child(egui::UiBuilder::new().max_rect(content).layout(egui::Layout::top_down(egui::Align::Min)));\n    child.set_clip_rect(content.intersect(ui.clip_rect()));\n    child.set_max_width(content.width());\n    let w=content.width();\n    if app.np_tab==NpTab::Art{\n        let side=(w-28.0).min(content.height()-152.0).max(56.0).min(w);\n        child.vertical_centered(|ui|{\n            ui.add_space(((content.height()-side-142.0)*0.25).max(0.0));\n            let (art,_)=ui.allocate_exact_size(Vec2::splat(side),Sense::hover());\n            widgets::soft_shadow(ui,art,14.0,15.0,0.25);\n            widgets::paint_cover(ui,art,&track.thumbs,14.0,1.0);\n            let px=(side*ui.ctx().pixels_per_point()) as u32;\n            if let Some((tex,shown))=cover_clip(app,ui.ctx(),track,px,now){\n                egui::Image::from_texture(&tex).corner_radius(14.0).tint(Color32::WHITE.gamma_multiply(shown)).paint_at(ui,art);\n            }\n            ui.add_space(10.0);\n            ui.label(egui::RichText::new(&track.title).font(theme::bold(23.0)).color(theme::text()));\n            ui.label(egui::RichText::new(track.artist_line()).font(theme::regular(15.0)).color(theme::text_dim()));\n            if let Some(album)=&track.album{ui.label(egui::RichText::new(&album.name).font(theme::regular(12.0)).color(theme::text_dim()));}\n            ui.add_space(5.0);\n        });\n        mobile_song_actions(app,&mut child,track);\n        return;\n    }\n    app.drop_cover_clip(now);\n    let (head,_)=child.allocate_exact_size(vec2(w,64.0),Sense::hover());\n    child.painter().rect_filled(head,12.0,theme::glass(0.09));\n    let art=Rect::from_min_size(head.min+vec2(7.0,7.0),Vec2::splat(50.0));\n    widgets::paint_cover(&child,art,&track.thumbs,7.0,1.0);\n    let x=art.right()+10.0;\n    let tw=(head.right()-x-12.0).max(1.0);\n    widgets::text_at_elided(&child,pos2(x,head.top()+11.0),&track.title,theme::bold(17.0),theme::text(),tw);\n    widgets::text_at_elided(&child,pos2(x,head.top()+35.0),&track.artist_line(),theme::regular(13.0),theme::text_dim(),tw);\n    child.add_space(8.0);\n    match app.np_tab{\n        NpTab::Lyrics=>{\n            let rect=Rect::from_min_max(pos2(content.left(),child.cursor().top()),content.max);\n            let mut lyr=child.new_child(egui::UiBuilder::new().max_rect(rect));\n            lyr.set_clip_rect(rect);\n            lyrics_panel(app,&mut lyr,rect,now,true);\n        }\n        NpTab::UpNext=>{\n            child.horizontal_wrapped(|ui|{\n                ui.label(egui::RichText::new(crate::tr!(\"ui-up-next\")).font(theme::bold(19.0)).color(theme::text()));\n                if ui.button(if app.locale.hl.starts_with(\"es\"){\"Agregar canciones\"}else{\"Add songs\"}).clicked(){\n                    app.np_open=false; app.search_refocus=true;\n                }\n            });\n            super::shell::queue_list(app,&mut child,\"android-now-playing\");\n        }\n        NpTab::Comments=>super::comments::panel(app,&mut child),\n        _=>{}\n    }\n}\n"
+MOBILE_MOOD_PREVIEWS = "\n#[cfg(target_os = \"android\")]\nfn mobile_mood_previews(app: &mut App, ui: &mut Ui, groups: Vec<(String,Vec<(String,String)>)>, now:f64) {\n    for (idx,(title,categories)) in groups.into_iter().enumerate(){\n        if categories.is_empty(){continue;}\n        ui.add_space(14.0);\n        ui.label(RichText::new(browse_label(&title)).font(theme::bold(22.0)).color(theme::text()));\n        let id=ui.id().with((\"mobile-mood-choice\",idx));\n        let mut chosen=ui.data(|d|d.get_temp::<usize>(id)).unwrap_or(0).min(categories.len()-1);\n        egui::ComboBox::from_id_salt(id).selected_text(browse_label(&categories[chosen].0)).width(ui.available_width().min(310.0)).show_ui(ui,|ui|{\n            for (i,(name,_)) in categories.iter().enumerate(){ui.selectable_value(&mut chosen,i,browse_label(name));}\n        });\n        ui.data_mut(|d|d.insert_temp(id,chosen));\n        // Two categories are previewed directly; the selector exposes the others.\n        let indices=[Some(chosen),(chosen+1<categories.len()).then_some(chosen+1)];\n        for i in indices.into_iter().flatten(){\n            let (name,param)=&categories[i];\n            let label=browse_label(name);\n            let mut cards=Vec::<Card>::new();\n            if let Some(m)=app.mobile_mood_cache.get(param){\n                for shelf in &m.shelves{\n                    if let ShelfKind::Cards(items)=&shelf.kind{\n                        for c in items{\n                            if matches!(&c.target,Target::Playlist(_)) && !cards.iter().any(|x|x.target==c.target){cards.push(c.clone());}\n                            if cards.len()>=12{break;}\n                        }\n                    }\n                    if cards.len()>=12{break;}\n                }\n            }\n            if !cards.is_empty(){\n                let refs:Vec<&Card>=cards.iter().collect();\n                cards_shelf(ui,&app.liked,&mut app.actions,&format!(\"mobile-mood-{idx}-{i}\"),label,None,None,&refs);\n            }else{\n                ui.label(RichText::new(label).font(theme::semibold(17.0)));\n                if app.mobile_mood_cache.contains_key(param){\n                    ui.label(if app.locale.hl.starts_with(\"es\"){\"Sin listas disponibles\"}else{\"No playlists available\"});\n                }else if let Some(at)=app.mobile_mood_pending.get(param).copied(){\n                    if now-at>20.0 {\n                        if ui.button(if app.locale.hl.starts_with(\"es\"){\"Reintentar\"}else{\"Retry\"}).clicked(){app.mobile_mood_pending.remove(param);}\n                    }else{ui.spinner();ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));}\n                }else if now>=app.mobile_mood_next{\n                    app.mobile_mood_next=now+1.0;\n                    app.mobile_mood_pending.insert(param.clone(),now);\n                    app.backend.request(crate::backend::Req::Mood(param.clone()));\n                    ui.spinner();\n                }else{ui.spinner();ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));}\n            }\n            if ui.button(if app.locale.hl.starts_with(\"es\"){\"Ver todas las listas\"}else{\"See all playlists\"}).clicked(){app.actions.push(Action::Go(Page::Mood(param.clone())));}\n        }\n    }\n}\n"
+
+# Mobile v2: full transport, real mood playlist previews and Android back.
+shell = root / "src/ui/shell.rs"
+s = shell.read_text()
+s = change(s, 'pub fn mobile_player(app: &mut App, ui: &mut Ui) {\n', 'pub fn mobile_player(app: &mut App, ui: &mut Ui) {\n    if app.np_open && app.current().is_some() { mobile_full_transport(app, ui); return; }\n')
+shell.write_text(s + MOBILE_FULL_TRANSPORT)
+
+mod = root / "src/ui/mod.rs"
+s = mod.read_text()
+s = change(s, 'if cfg!(target_os = "android") { return 76.0; }', 'if cfg!(target_os = "android") { return if self.np_open && self.current().is_some() { 112.0 } else { 76.0 }; }')
+s = change(s, '    mood: Option<crate::ytm::MoodPage>,', '''    mood: Option<crate::ytm::MoodPage>,
+    #[cfg(target_os = "android")]
+    mobile_mood_cache: HashMap<String, crate::ytm::MoodPage>,
+    #[cfg(target_os = "android")]
+    mobile_mood_pending: HashMap<String, f64>,
+    #[cfg(target_os = "android")]
+    mobile_mood_next: f64,''')
+s = change(s, '            mood: None,', '''            mood: None,
+            #[cfg(target_os = "android")]
+            mobile_mood_cache: HashMap::new(),
+            #[cfg(target_os = "android")]
+            mobile_mood_pending: HashMap::new(),
+            #[cfg(target_os = "android")]
+            mobile_mood_next: 0.0,''')
+s = change(s, '    fn nav_back(&mut self, ctx: &egui::Context) {\n', '''    fn nav_back(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "android")]
+        if !self.fullscreen && !self.np_open {
+            if self.settings_open {
+                if !self.settings_query.is_empty() { self.settings_query.clear(); }
+                else if self.settings_page { self.settings_page = false; }
+                else { self.settings_open = false; }
+                return;
+            }
+            if self.queue_open { self.queue_open = false; return; }
+        }
+''')
+mod.write_text(s)
+# NativeActivity receives Android KEYCODE_BACK as a key event. The vendored
+# Winit maps it to BrowserBack, which egui does not handle as Escape.
+keycodes = root / "vendor/winit/src/platform_impl/android/keycodes.rs"
+s = keycodes.read_text()
+s = change(s, 'Back => Key::Named(NamedKey::BrowserBack),', 'Back => Key::Named(NamedKey::Escape),')
+keycodes.write_text(s)
+actions = root / "src/ui/actions.rs"
+s = actions.read_text()
+s = change(s, '            if self.row_drag.take().is_some() {\n                // Just the drag.\n            } else if self.fullscreen {', '''            if self.row_drag.take().is_some() {
+                // Just the drag.
+            } else if cfg!(target_os = "android") {
+                if !typing { self.nav_back(ctx); }
+            } else if self.fullscreen {''')
+# On mobile, Escape (including Android Back) is also allowed after a widget
+# has focus; only an actual active text edit gets first refusal.
+s = change(s, 'if !typing { self.nav_back(ctx); }', 'if !editing { self.nav_back(ctx); }')
+actions.write_text(s)
+
+responses = root / "src/ui/responses.rs"
+s = responses.read_text()
+s = change(s, '            Resp::Mood(m) => {\n', '''            Resp::Mood(m) => {
+                #[cfg(target_os = "android")]
+                if self.mobile_mood_pending.remove(&m.params).is_some() && self.page != Page::Mood(m.params.clone()) {
+                    self.mobile_mood_cache.insert(m.params.clone(),m);
+                    return;
+                }
+''')
+s = change(s, '            Resp::LoggedIn(v) => self.on_logged_in(v, now),', '''            Resp::LoggedIn(v) => {
+                #[cfg(target_os = "android")]
+                if self.logged_in != v {
+                    self.mobile_mood_cache.clear();
+                    self.mobile_mood_pending.clear();
+                    self.mobile_mood_next = 0.0;
+                }
+                self.on_logged_in(v, now);
+            },''')
+responses.write_text(s)
+
+pages = root / "src/ui/pages.rs"
+s = pages.read_text()
+s = change(s, '    for g in &e.moods {\n        mood_grid(ui, g, &mut app.actions);\n    }', '''    #[cfg(target_os = "android")]
+    {
+        let groups = e.moods.iter().map(|g| (g.title.clone(),g.moods.iter().map(|m|(m.title.clone(),m.params.clone())).collect())).collect();
+        mobile_mood_previews(app,ui,groups,now);
+    }
+    #[cfg(not(target_os = "android"))]
+    for g in &e.moods { mood_grid(ui, g, &mut app.actions); }''')
+pages.write_text(s + MOBILE_MOOD_PREVIEWS)
+
+np = root / "src/ui/nowplaying.rs"
+s = np.read_text()
+s = change(s, '            if ui.button(crate::tr!("ui-close-now-playing")).clicked() { app.np_open = false; }', '''            if icon_button(ui,icon::CHEVRON_DOWN,24.0,crate::tr!("ui-close-now-playing"),false).clicked() { app.np_open=false; }
+            let reserve = (ui.available_width()-46.0).max(0.0);
+            let (r,_) = ui.allocate_exact_size(vec2(reserve,34.0),Sense::hover());
+            let caption = track.album.as_ref().map(|a|a.name.as_str()).unwrap_or(track.title.as_str());
+            widgets::text_at_elided(ui,pos2(r.left()+5.0,r.top()+8.0),caption,theme::semibold(14.0),theme::text(),(reserve-10.0).max(1.0));''')
+s = change(s, '        let bottom = (h.min_rect().bottom() + 8.0).max(area.top() + 82.0);', '        let bottom = (h.min_rect().bottom() + 6.0).max(area.top() + 70.0);')
+s = change(s, '        let no_lyrics = app.no_lyrics() || video_mode;\n        np_content(app, ui, content, &track, video.as_ref(), false, no_lyrics, now);', '        mobile_np_content(app,ui,content,&track,video.as_ref(),now);')
+np.write_text(s + MOBILE_NP_CONTENT)
