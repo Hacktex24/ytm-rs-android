@@ -1379,3 +1379,8 @@ s=change(s,'    let position=app.resume_at.unwrap_or_else(||app.audio.status.pos
     }''')
 s=change(s,'    }else{app.toast("Carpeta de descargas actualizada.".to_owned());}','    }else{app.toast("Carpeta actualizada. Puedes escanear canciones existentes desde Ajustes.".to_owned());}')
 native.write_text(s)
+
+# Allow the native scan completion bridge to refresh the library.
+responses=root/"src/ui/responses.rs";s=responses.read_text()
+s=change(s,'    fn reload_downloads(&mut self) {','    pub(super) fn reload_downloads(&mut self) {')
+responses.write_text(s)
