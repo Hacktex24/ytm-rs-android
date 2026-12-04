@@ -1972,7 +1972,7 @@ p.write_text(s)
 
 # Music Mha 0.5.0: landscape car layout, playlist-first shelves and safe portable import; experimental offline video.
 p=root/"Cargo.toml";s=p.read_text()
-s=change(s,"version = \"0.4.9\"","version = \"0.5.0\"")
+s=change(s,'\nversion = "0.4.9"\n','\nversion = "0.5.0"\n')
 p.write_text(s)
 p=root/"src/ui/mha_native.rs";s=p.read_text()
 s=change(s,"    poll_folder(app);\n    scan_window(ctx);","    mha_update_layout(ctx);\n    poll_folder(app);\n    scan_window(ctx);")
