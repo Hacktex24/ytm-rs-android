@@ -2031,3 +2031,164 @@ p.write_text(s)
 p=root/"src/ui/pages.rs";s=p.read_text()
 s=change(s,"            ui.add_space(8.0);super::mha_native::mha_layout_settings(ui);","            ui.add_space(8.0);super::mha_native::mha_layout_settings(ui);\n            let video_status=crate::backend::mha_video_status();if !video_status.is_empty(){ui.label(video_status);ui.horizontal_wrapped(|ui|{if ui.button(\"Pausar\").clicked(){app.backend.mha_download_control(\"downloads_pause\");}if ui.button(\"Continuar\").clicked(){app.backend.mha_download_control(\"downloads_resume\");}if ui.button(\"Cancelar\").clicked(){app.backend.mha_download_control(\"downloads_cancel\");}});}\n            ui.label(\"Video offline experimental: abre un videoclip autorizado y selecciona Guardar video offline.\");")
 p.write_text(s)
+
+
+# Music Mha 0.5.1: CarBox safe-area and compact responsive UI.
+p=root/"Cargo.toml";s=p.read_text()
+s=change(s,'\nversion = "0.5.0"\n','\nversion = "0.5.1"\n')
+p.write_text(s)
+p=root/"src/ui/mha_native.rs";s=p.read_text()
+s=change(s,'    let r=ctx.content_rect();let mode=MHA_LAYOUT.load','    let r=ctx.input(|i|i.viewport_rect());let mode=MHA_LAYOUT.load')
+s=change(s,'mha_update_layout(ui.ctx());}\n}', '''mha_update_layout(ui.ctx());}
+    if mha_car() || mode==2 {
+        let before=*MHA_CAR_PREFS.lock().unwrap();
+        let mut v=before;
+        ui.label("Área segura CarBox (porcentaje del ancho)");
+        ui.add(egui::Slider::new(&mut v[0],0.0..=25.0).text("Margen izquierdo"));
+        ui.add(egui::Slider::new(&mut v[1],0.0..=25.0).text("Margen derecho"));
+        ui.add(egui::Slider::new(&mut v[2],0.75..=1.25).step_by(0.05).text("Escala interfaz"));
+        ui.add(egui::Slider::new(&mut v[3],0.65..=1.2).step_by(0.05).text("Escala letras"));
+        let (r,_)=ui.allocate_exact_size(egui::vec2(ui.available_width().min(300.0),32.0),egui::Sense::hover());
+        ui.painter().rect_filled(r,3.0,egui::Color32::DARK_GRAY);
+        let safe=egui::Rect::from_min_max(r.min+egui::vec2(r.width()*v[0]/100.0,2.0),r.max-egui::vec2(r.width()*v[1]/100.0,2.0));
+        ui.painter().rect_filled(safe,2.0,egui::Color32::from_rgb(55,119,104));
+        if ui.button("Restablecer CarBox").clicked(){v=[11.5,0.0,1.0,0.85];}
+        if v!=before {
+            *MHA_CAR_PREFS.lock().unwrap()=v;
+            let _=std::fs::write(crate::data_dir().join("mha-car-display.txt"),format!("{} {} {} {}",v[0],v[1],v[2],v[3]));
+            ui.ctx().request_repaint();
+        }
+    }
+}''')
+s+=r'''
+static MHA_CAR_PREFS:std::sync::LazyLock<std::sync::Mutex<[f32;4]>>=std::sync::LazyLock::new(||{
+    let mut v=[11.5_f32,0.0,1.0,0.85];
+    if let Ok(raw)=std::fs::read_to_string(crate::data_dir().join("mha-car-display.txt")){
+        for (i,x) in raw.split_whitespace().take(4).enumerate(){if let Ok(f)=x.parse::<f32>(){if f.is_finite(){v[i]=f;}}}
+    }
+    v[0]=v[0].clamp(0.0,25.0);v[1]=v[1].clamp(0.0,25.0);v[2]=v[2].clamp(0.75,1.25);v[3]=v[3].clamp(0.65,1.2);
+    std::sync::Mutex::new(v)
+});
+static MHA_PREV_ZOOM:std::sync::Mutex<Option<f32>>=std::sync::Mutex::new(None);
+pub(super) fn mha_car_lyrics_scale()->f32{MHA_CAR_PREFS.lock().unwrap()[3]}
+pub(super) fn mha_safe_input(ctx:&egui::Context,raw:&mut egui::RawInput){
+    let r=raw.screen_rect.unwrap_or_else(||ctx.input(|i|i.viewport_rect()));
+    let mode=MHA_LAYOUT.load(std::sync::atomic::Ordering::Relaxed);
+    let car=mode==2||(mode==0&&r.width()>r.height()*1.18);
+    MHA_CAR.store(car,std::sync::atomic::Ordering::Relaxed);
+    let mut prev=MHA_PREV_ZOOM.lock().unwrap();
+    if !car{
+        if let Some(z)=prev.take(){ctx.set_zoom_factor(z);}
+        return;
+    }
+    let v=*MHA_CAR_PREFS.lock().unwrap();
+    if prev.is_none(){*prev=Some(ctx.zoom_factor());}
+    if (ctx.zoom_factor()-v[2]).abs()>0.01{ctx.set_zoom_factor(v[2]);}
+    let mut insets=raw.safe_area_insets.unwrap_or_default();
+    insets.0.left=insets.0.left.max(r.width()*v[0]/100.0);
+    insets.0.right=insets.0.right.max(r.width()*v[1]/100.0);
+    raw.safe_area_insets=Some(insets);
+}
+'''
+p.write_text(s)
+p=root/"src/ui/mod.rs";s=p.read_text()
+s=change(s,'impl eframe::App for App {','''impl eframe::App for App {
+    #[cfg(target_os="android")]
+    fn raw_input_hook(&mut self,ctx:&egui::Context,raw:&mut egui::RawInput){mha_native::mha_safe_input(ctx,raw);}
+''')
+s=change(s,'return if self.mobile_inline_player() { 0.0 } else if self.np_open && self.current().is_some() { 128.0 } else { 76.0 };','''#[cfg(target_os="android")]
+            if mha_native::mha_car(){return if self.current().is_none(){0.0}else if self.np_open{92.0}else{51.0};}
+            return if self.mobile_inline_player() { 0.0 } else if self.np_open && self.current().is_some() { 128.0 } else { 76.0 };''')
+s=change(s,'if !self.fullscreen && !self.mobile_inline_player() {\n            let pages','if !self.fullscreen && !self.mobile_inline_player() && self.bar_height()>0.0 {\n            let pages')
+s=change(s,'top: 26, bottom: 0','top: { #[cfg(target_os="android")] { if mha_native::mha_car(){6}else{26} } #[cfg(not(target_os="android"))] {26} }, bottom: 0')
+s=change(s,'                        ui.add_space(6.0);\n                        ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("main-page"))','                        ui.add_space(if mha_native::mha_car(){2.0}else{6.0});\n                        ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("main-page"))')
+s=s.replace('if cfg!(target_os = "android") { 68.0 } else { 0.0 }','if cfg!(target_os = "android") { #[cfg(target_os="android")] {if mha_native::mha_car(){48.0}else{68.0}} #[cfg(not(target_os="android"))] {68.0} } else { 0.0 }')
+p.write_text(s)
+p=root/"src/ui/shell.rs";s=p.read_text()
+# Compact search and transport geometry: preserve the original controls and their handlers.
+s=change(s,'    let (r,_) = ui.allocate_exact_size(vec2(w,46.0),Sense::hover());','    let h=if super::mha_native::mha_car(){36.0}else{46.0};\n    let (r,_) = ui.allocate_exact_size(vec2(w,h),Sense::hover());')
+s=s.replace('vec2(38.0,44.0)','vec2(38.0,h-2.0)').replace('vec2(40.0,44.0)','vec2(40.0,h-2.0)')
+# Limit compact bar changes to the Android player function.
+a=s.index('pub fn mobile_player('); b=s.index('\n}',a)+2
+t=s[a:b]
+t=t.replace('    let r=ui.max_rect();','    let r=ui.max_rect();\n    let car=super::mha_native::mha_car();')
+t=t.replace('let y=r.top()+15.0;','let y=r.top()+if car{10.0}else{15.0};')
+t=t.replace('vec2(45.0,45.0)','Vec2::splat(if car{33.0}else{45.0})')
+t=t.replace('y+5.0','y+2.0').replace('y+56.0','r.bottom()').replace('y+8.0','y+if car{2.0}else{8.0}').replace('y+28.0','y+if car{18.0}else{28.0}').replace('vec2(control,49.0)','vec2(control,if car{36.0}else{49.0})')
+s=s[:a]+t+s[b:]
+a=s.index('fn mobile_full_transport(');b=s.index('\n}',a)+2;t=s[a:b]
+t=t.replace('    let r = ui.max_rect().shrink2','    let car=super::mha_native::mha_car();\n    let r = ui.max_rect().shrink2')
+t=t.replace('let y=r.top()+73.0;','let y=r.top()+if car{65.0}else{73.0};').replace('w.min(62.0)','w.min(if car{44.0}else{62.0})').replace('vec2(w.min(52.0),52.0)','vec2(w.min(52.0),if car{44.0}else{52.0})')
+s=s[:a]+t+s[b:]
+p.write_text(s)
+p=root/"src/ui/pages.rs";s=p.read_text()
+# Single two-row shelf, shared horizontal scrolling. Draw only visible cards.
+a=s.index("fn mha_car_shelf<'a>");b=s.index('\n}',a)+2
+s=s[:a]+r'''fn mha_car_shelf<'a>(ui:&mut Ui,id:&str,title:&str,n:usize,item:impl Fn(usize)->&'a Card,acts:&mut Vec<Action>){
+    if n==0{return}
+    if !title.is_empty(){ui.label(RichText::new(title).font(theme::bold(16.0)).color(theme::text()));}
+    let h=ui.available_height().min(ui.ctx().content_rect().height()-120.0);
+    let side=((h-52.0)*0.5-17.0).clamp(40.0,100.0).min((ui.available_width()/3.0).max(40.0));
+    let rows=if n>1{2}else{1};
+    egui::ScrollArea::horizontal().id_salt(("mha-car-shelf",id)).auto_shrink([false,true]).show(ui,|ui|{
+        ui.horizontal(|ui|{
+            ui.spacing_mut().item_spacing.x=8.0;
+            for column in 0..n.div_ceil(rows){
+                ui.vertical(|ui|{
+                    ui.spacing_mut().item_spacing.y=3.0;
+                    for row in 0..rows{
+                        let i=column*rows+row;if i>=n{break}
+                        let c=item(i);
+                        let (r,hit)=ui.allocate_exact_size(vec2(side,side+18.0),Sense::click());
+                        if !ui.is_rect_visible(r){continue}
+                        let art=Rect::from_min_size(r.min,Vec2::splat(side));
+                        widgets::paint_cover(ui,art,&c.thumbs,if c.round{side/2.0}else{4.0},1.0);
+                        widgets::text_at_elided(ui,pos2(r.left(),art.bottom()+2.0),&c.title,theme::regular(11.0),theme::text(),side);
+                        if hit.clicked(){acts.push(Action::Open(c.target.clone()));}
+                        hit.context_menu(|ui|widgets::card_menu_contents(ui,c,false,None,acts));
+                    }
+                });
+            }
+        });
+    });
+}'''+s[b:]
+s=s.replace('let split=compact.len().div_ceil(2);card_row(ui,"car-lib-lists-a","Tus listas",&compact[..split],&mut app.actions);card_row(ui,"car-lib-lists-b","Más listas",&compact[split..],&mut app.actions);','card_row(ui,"car-lib-lists","Tus listas",&compact,&mut app.actions);')
+s=s.replace('let split=compact.len().div_ceil(2);card_row(ui,"car-lib-collection-a",if artists{"Artistas"}else{"Álbumes"},&compact[..split],&mut app.actions);card_row(ui,"car-lib-collection-b","",&compact[split..],&mut app.actions);','card_row(ui,"car-lib-collection",if artists{"Artistas"}else{"Álbumes"},&compact,&mut app.actions);')
+s=change(s,'    let art_side = if mobile { (header_w * 0.68).min(236.0).max(1.0) } else { 232.0 };','''    #[cfg(target_os="android")] let car=super::mha_native::mha_car();
+    #[cfg(not(target_os="android"))] let car=false;
+    let art_side = if car{(header_w*0.18).clamp(54.0,100.0)}else if mobile { (header_w * 0.68).min(236.0).max(1.0) } else { 232.0 };''')
+s=change(s,'let header_layout = if mobile {','let header_layout = if mobile && !car {')
+s=change(s,'let full = if mobile { header_w } else { ui.available_width() };','let full = if mobile && !car { header_w } else { ui.available_width() };')
+s=change(s,'if mobile { 25.0 } else { look.app.header_title_px }','if car{19.0}else if mobile { 25.0 } else { look.app.header_title_px }')
+s=change(s,'    let w=((ui.available_width()-2.0*gap)/3.0).max(1.0);','    let cols=if super::mha_native::mha_car(){4}else{3};\n    let w=((ui.available_width()-(cols-1) as f32*gap)/cols as f32).max(1.0);')
+s=change(s,'for line in tabs.chunks(3)','for line in tabs.chunks(cols)')
+s=change(s,'let (r,hit)=ui.allocate_exact_size(vec2(w,61.0),Sense::click());','let car=super::mha_native::mha_car();\n                let (r,hit)=ui.allocate_exact_size(vec2(w,if car{43.0}else{61.0}),Sense::click());')
+s=s.replace('r.top()+20.0),glyph,22.0','r.top()+if car{13.0}else{20.0}),glyph,if car{17.0}else{22.0}').replace('r.top()+38.0),g,theme::text()','r.top()+if car{25.0}else{38.0}),g,theme::text()')
+s=change(s,'let narrow = region.width() < SETTINGS_NARROW;','let narrow = region.width() < SETTINGS_NARROW && { #[cfg(target_os="android")] { !super::mha_native::mha_car() || region.width()<450.0 } #[cfg(not(target_os="android"))] {true} };')
+p.write_text(s)
+p=root/"src/ui/nowplaying.rs";s=p.read_text()
+s=change(s,'    if super::mha_native::mha_car() || (!app.mobile_inline_player() && (content.height()<120.0 || (content.width()>content.height()*1.65 && app.np_tab==NpTab::Art))){',r'''    if super::mha_native::mha_car() && app.np_tab==NpTab::Lyrics{
+        let r=content.shrink2(vec2(12.0,4.0));
+        let mut child=ui.new_child(egui::UiBuilder::new().max_rect(r));
+        child.set_clip_rect(r.intersect(ui.clip_rect()));
+        lyrics_panel(app,&mut child,r,now,true);return;
+    }
+    if super::mha_native::mha_car() && app.np_tab==NpTab::Art && video.is_none(){
+        let side=(content.height()-12.0).min(content.width()*0.36).max(1.0);
+        let art=Rect::from_min_size(pos2(content.left()+6.0,content.center().y-side/2.0),Vec2::splat(side));
+        widgets::paint_cover(ui,art,&track.thumbs,6.0,1.0);
+        let info=Rect::from_min_max(pos2(art.right()+14.0,content.top()+4.0),content.max-vec2(6.0,0.0));
+        let mut child=ui.new_child(egui::UiBuilder::new().max_rect(info).layout(egui::Layout::top_down(egui::Align::Min)));
+        child.set_clip_rect(info.intersect(ui.clip_rect()));
+        child.set_max_width(info.width());
+        child.label(egui::RichText::new(&track.title).font(theme::bold(20.0)).color(theme::text()));
+        child.label(egui::RichText::new(track.artist_line()).font(theme::regular(14.0)).color(theme::text_dim()));
+        if info.height()>100.0 {mobile_song_actions(app,&mut child,track);}
+        return;
+    }
+    if super::mha_native::mha_car() || (!app.mobile_inline_player() && (content.height()<120.0 || (content.width()>content.height()*1.65 && app.np_tab==NpTab::Art))){''')
+s=change(s,'let own = karaoke::Own { scale: app.lyric_prefs.text_scale,','''let scale=app.lyric_prefs.text_scale;
+    #[cfg(target_os="android")]
+    let scale=if super::mha_native::mha_car(){scale*super::mha_native::mha_car_lyrics_scale()*(rect.height()/210.0).clamp(0.5,1.0)}else{scale};
+    let own = karaoke::Own { scale,''')
+p.write_text(s)
