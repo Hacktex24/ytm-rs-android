@@ -2092,10 +2092,7 @@ pub(super) fn mha_safe_input(ctx:&egui::Context,raw:&mut egui::RawInput){
 '''
 p.write_text(s)
 p=root/"src/ui/mod.rs";s=p.read_text()
-s=change(s,'impl eframe::App for App {','''impl eframe::App for App {
-    #[cfg(target_os="android")]
-    fn raw_input_hook(&mut self,ctx:&egui::Context,raw:&mut egui::RawInput){mha_native::mha_safe_input(ctx,raw);}
-''')
+s=change(s,'    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {\n','    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {\n        #[cfg(target_os="android")]\n        mha_native::mha_safe_input(ctx,raw);\n')
 s=change(s,'return if self.mobile_inline_player() { 0.0 } else if self.np_open && self.current().is_some() { 128.0 } else { 76.0 };','''#[cfg(target_os="android")]
             if mha_native::mha_car(){return if self.current().is_none(){0.0}else if self.np_open{92.0}else{51.0};}
             return if self.mobile_inline_player() { 0.0 } else if self.np_open && self.current().is_some() { 128.0 } else { 76.0 };''')
