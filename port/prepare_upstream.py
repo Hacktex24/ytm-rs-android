@@ -2368,3 +2368,254 @@ s=s[:a]+r'''
     }
 '''+s[a:]
 p.write_text(s)
+
+
+# Music Mha 0.5.3: media buttons, persistent paired video queue, native share.
+p=root/"Cargo.toml";s=p.read_text();s=change(s,'\nversion = "0.5.2"\n','\nversion = "0.5.3"\n');p.write_text(s)
+p=root/"src/ui/nowplaying.rs";s=p.read_text()
+a=s.index('    if app.np_tab==NpTab::Art&&video.is_some(){',s.index('fn mobile_np_content('))
+b=s.index('\n    }',a)+6
+s=s[:a]+s[b:]
+s=change(s,'let video_on=app.shown_video().is_some();','''let video_on=app.shown_video().is_some();
+    let original=app.current().cloned().unwrap_or_else(||track.clone());
+    let saved=crate::video::mha_saved_pair(&original.id).is_some()||app.shown_video().is_some_and(|v|crate::video::mha_local_stream(&v.id).is_some());''')
+s=change(s,'(icon::PICTURE_IN_PICTURE,video_on)','(icon::PICTURE_IN_PICTURE,saved)')
+s=change(s,'}else{app.show_video=true;}},','''}else if !saved{
+                    if let Some(v)=app.shown_video().cloned(){
+                        crate::mha_diag::event("video_button","download requested");
+                        app.backend.mha_queue_video(original.clone(),v,app.video_quality.min(720));
+                        app.toast("Video agregado a descargas".to_owned());
+                    }
+                }},''')
+s=change(s,'4=>app.actions.push(Action::Share(crate::model::Target::Song(heard.clone()))),','4=>super::mha_native::mha_share_choice(original.clone()),')
+s=change(s,'if let Some(tex)=video_frame(app,ui.ctx(),v){egui::Image::from_texture(&tex).corner_radius(12.0).paint_at(ui,art);}','if let Some(tex)=video_frame(app,ui.ctx(),v){egui::Image::from_texture(&tex).corner_radius(12.0).paint_at(ui,art);}else{widgets::paint_cover(ui,art,&track.thumbs,12.0,1.0);}')
+p.write_text(s)
+p=root/"src/ui/mha_native.rs";s=p.read_text()
+s+=r'''
+static MHA_SHARE_CHOICE:std::sync::Mutex<Option<crate::model::Track>>=std::sync::Mutex::new(None);
+static MHA_SHARE_WAIT:std::sync::Mutex<Option<(crate::model::Track,std::time::Instant)>>=std::sync::Mutex::new(None);
+pub(super) fn mha_share_choice(track:crate::model::Track){*MHA_SHARE_CHOICE.lock().unwrap()=Some(track);}
+fn mha_share_send(v:serde_json::Value){
+    let base=crate::data_dir();let tmp=base.join("mha-share.tmp");
+    if std::fs::write(&tmp,v.to_string()).is_ok(){let _=std::fs::rename(tmp,base.join("mha-share.json"));}
+}
+pub(super) fn mha_share_dialog(app:&mut App,ctx:&egui::Context){
+    let pending=MHA_SHARE_WAIT.lock().unwrap().clone();
+    if let Some((t,at))=pending{
+        if let Some(p)=crate::downloads::file_for(&t).filter(|p|p.is_file()){
+            MHA_SHARE_WAIT.lock().unwrap().take();
+            mha_share_send(serde_json::json!({"path":p,"title":t.title}));
+        }else if at.elapsed()>std::time::Duration::from_secs(600){
+            MHA_SHARE_WAIT.lock().unwrap().take();app.toast("No se pudo preparar el audio para compartir".to_owned());
+        }else{ctx.request_repaint_after(std::time::Duration::from_secs(1));}
+    }
+    let Some(t)=MHA_SHARE_CHOICE.lock().unwrap().clone()else{return};
+    let mut pick=0;
+    let local=crate::downloads::file_for(&t).filter(|p|p.is_file());
+    let modal=egui::Modal::new(egui::Id::new("mha-share-choice")).show(ctx,|ui|{
+        ui.set_min_width(235.0);ui.heading("Compartir canción");
+        if ui.button("Compartir enlace").clicked(){pick=1;}
+        if ui.button(if local.is_some(){"Compartir archivo"}else{"Descargar audio y compartir"}).clicked(){pick=2;}
+    });
+    if pick==0{if modal.should_close(){MHA_SHARE_CHOICE.lock().unwrap().take();}return}
+    MHA_SHARE_CHOICE.lock().unwrap().take();
+    if pick==1{
+        mha_share_send(serde_json::json!({"text":format!("https://music.youtube.com/watch?v={}",t.id),"title":t.title}));
+    }else if let Some(p)=local{
+        mha_share_send(serde_json::json!({"path":p,"title":t.title}));
+    }else{
+        *MHA_SHARE_WAIT.lock().unwrap()=Some((t.clone(),std::time::Instant::now()));
+        app.apply(Action::Download(t));app.toast("Preparando audio para compartir".to_owned());
+    }
+}
+'''
+p.write_text(s)
+p=root/"src/ui/mod.rs";s=p.read_text()
+s=change(s,'        mha_native::mha_zip_dialog(self,&ctx);','        mha_native::mha_zip_dialog(self,&ctx);\n        #[cfg(target_os="android")]\n        mha_native::mha_share_dialog(self,&ctx);')
+s=change(s,'backend.mha_start_lyrics();','backend.mha_start_lyrics();backend.mha_start_video_queue();')
+p.write_text(s)
+p=root/"src/backend.rs";s=p.read_text()
+# Explicit requests and all audio downloads schedule paired video discovery separately.
+s=change(s,'    pub fn mha_queue_video(&self,song:Track,video:Track,height:u32){','    fn mha_queue_video_legacy(&self,song:Track,video:Track,height:u32){')
+s=change(s,'        // One save of a song at a time:','''        #[cfg(target_os="android")]
+        if !t.has_video(){self.mha_enqueue_pair(t.clone(),None,720,false);}
+        // One save of a song at a time:''')
+s=change(s,'        let skipped = listed.len() - todo.len();','''        #[cfg(target_os="android")]
+        for t in &listed{self.mha_enqueue_pair(t.clone(),None,720,false);}
+        let skipped = listed.len() - todo.len();''')
+s+=r'''
+#[cfg(target_os="android")]
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
+struct MhaVideoJob{song:Track,video:Option<Track>,height:u32}
+#[cfg(target_os="android")]
+static MHA_PAIR_WORKER:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os="android")]
+fn mha_pair_key(id:&str)->String{use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(id.as_bytes()))}
+#[cfg(target_os="android")]
+fn mha_pair_queue()->std::path::PathBuf{crate::data_dir().join("mha-video-queue")}
+#[cfg(target_os="android")]
+fn mha_pair_done(id:&str)->std::path::PathBuf{crate::data_dir().join("mha-video-checked").join(mha_pair_key(id))}
+#[cfg(target_os="android")]
+fn mha_pair_enqueue(job:MhaVideoJob,force:bool){
+    if crate::video::mha_saved_pair(&job.song.id).is_some(){return}
+    let done=mha_pair_done(&job.song.id);
+    if !force&&done.exists(){return}
+    let dir=mha_pair_queue();let _=std::fs::create_dir_all(&dir);
+    let path=dir.join(format!("{}.json",mha_pair_key(&job.song.id)));
+    if !force&&path.exists(){return}
+    let _=crate::mha_portable::atomic(&path,&serde_json::to_vec(&job).unwrap_or_default());
+}
+#[cfg(target_os="android")]
+impl Backend{
+    fn mha_enqueue_pair(&self,song:Track,video:Option<Track>,height:u32,force:bool){
+        mha_pair_enqueue(MhaVideoJob{song,video,height},force);
+    }
+    pub fn mha_queue_video(&self,song:Track,video:Track,height:u32){
+        self.mha_enqueue_pair(song,Some(video),height,true);
+        *MHA_VIDEO_STATUS.lock().unwrap()="Video en cola".into();
+        self.mha_start_video_queue();
+    }
+    pub fn mha_recover_videos(&self){
+        std::thread::spawn(||{
+            let tracks=crate::downloads::all();let n=tracks.len();
+            for t in tracks{if !t.has_video(){mha_pair_enqueue(MhaVideoJob{song:t,video:None,height:720},false);}}
+            crate::mha_diag::event("video_recovery",&format!("library={n}"));
+            *MHA_VIDEO_STATUS.lock().unwrap()=format!("Recuperación programada: {n} canciones");
+        });
+        self.mha_start_video_queue();
+    }
+    pub fn mha_start_video_queue(&self){
+        use std::sync::atomic::Ordering;
+        if MHA_PAIR_WORKER.swap(true,Ordering::AcqRel){return}
+        let this=self.clone();
+        self.rt.spawn(async move{
+            loop{
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                if MHA_DOWNLOAD_PAUSED.load(Ordering::Relaxed)||crate::downloads::scanning()||crate::mha_portable::busy(){continue}
+                let pending=std::fs::read_dir(mha_pair_queue()).into_iter().flatten().filter_map(Result::ok).map(|e|e.path()).filter(|p|p.extension().is_some_and(|x|x=="json")).collect::<Vec<_>>();
+                let Some(path)=pending.first()else{continue};
+                let Ok(job)=std::fs::read(path).ok().and_then(|b|serde_json::from_slice::<MhaVideoJob>(&b).ok()).ok_or(())else{let _=std::fs::remove_file(path);continue};
+                let ticket=MHA_VIDEO_CANCEL.load(Ordering::Relaxed);
+                let song=job.song;
+                *MHA_VIDEO_STATUS.lock().unwrap()=format!("Videos pendientes: {} · {}",pending.len(),song.title);
+                crate::mha_diag::event("video_download_request",&song.id);
+                let mut final_result=Err(anyhow::anyhow!("Video no disponible"));
+                let mut unavailable=false;
+                for _ in 0..2{
+                    if ticket!=MHA_VIDEO_CANCEL.load(Ordering::Relaxed){break}
+                    let result: anyhow::Result<bool>=async{
+                        if crate::video::mha_saved_pair(&song.id).is_some(){return Ok(true)}
+                        let video=match job.video.clone(){Some(v)=>v,None=>match this.music_video(&song).await?{Some(v)=>v.video,None=>return Ok(false)}};
+                        let root=crate::mha_portable::root();
+                        if crate::downloads::path(&song.id).is_none(){this.download(&song,None,true,None).await?;}
+                        if crate::downloads::path(&video.id).is_none(){this.download(&video,None,true,None).await?;}
+                        anyhow::ensure!(ticket==MHA_VIDEO_CANCEL.load(Ordering::Relaxed),"Video cancelado");
+                        if crate::video::mha_local_stream(&video.id).is_none(){
+                            let vd=this.api.visitor_data(false).await?;
+                            let stream=innertube::video_stream(&this.http(),&video.id,&vd,job.height.min(720) as u64).await?;
+                            let http=this.http();let id=video.id.clone();let dest=root.clone();
+                            tokio::task::spawn_blocking(move||crate::video::mha_save_offline(&stream,&http,&id,ticket,&dest)).await??;
+                        }
+                        anyhow::ensure!(crate::mha_portable::root()==root,"Download folder changed");
+                        crate::video::mha_save_pair(&song.id,&video)?;Ok(true)
+                    }.await;
+                    match result{Ok(true)=>{final_result=Ok(());break},Ok(false)=>{unavailable=true;break},Err(e)=>{final_result=Err(e);}}
+                }
+                if ticket!=MHA_VIDEO_CANCEL.load(Ordering::Relaxed){let _=std::fs::remove_file(path);continue}
+                let state=if unavailable{"sin_video"}else if final_result.is_ok(){"guardado"}else{"error"};
+                let done=mha_pair_done(&song.id);if let Some(parent)=done.parent(){let _=std::fs::create_dir_all(parent);}
+                if std::fs::write(done,state).is_ok(){let _=std::fs::remove_file(path);}
+                if let Err(e)=&final_result{if !unavailable{crate::mha_diag::event("video_download_error",&format!("id={} cause={}",song.id,mha_failure(e)));}}
+                crate::mha_diag::event("video_download",&format!("id={} status={state}",song.id));
+                *MHA_VIDEO_STATUS.lock().unwrap()=format!("Video: {state} · {}",song.title);this.wake();
+            }
+        });
+    }
+}
+'''
+p.write_text(s)
+p=root/"src/ui/pages.rs";s=p.read_text()
+s=change(s,'if now-at>=2.0{used=crate::downloads::used_bytes();ui.data_mut(|d|d.insert_temp(id,(now,used)));}','if now-at>=2.0{used=crate::downloads::mha_usage_cached();ui.data_mut(|d|d.insert_temp(id,(now,used)));}')
+s=change(s,'            ui.label("Video offline experimental: abre un videoclip autorizado y selecciona Guardar video offline.");','            if ui.button("Recuperar videos de descargas existentes").clicked(){app.backend.mha_recover_videos();}\n            ui.label("Descarga audio y video disponible. Usa el icono de video para guardar el videoclip.");')
+s=change(s,'            ui.add_space(8.0);super::mha_native::mha_lyrics_screen_settings(ui);','')
+s=change(s,'fn settings_lyrics(app: &mut App, ui: &mut Ui) {','fn settings_lyrics(app: &mut App, ui: &mut Ui) {\n    #[cfg(target_os="android")]\n    super::mha_native::mha_lyrics_screen_settings(ui);')
+# Move library recovery and migration controls to Storage.
+a=s.index('            if ui.add_enabled(!crate::downloads::scanning(),egui::Button::new("Escanear y recuperar canciones existentes"))')
+b=s.index('            let path=crate::data_dir().join("mha-download-timeout.txt");',a)
+block=s[a:b]
+# Keep download/video/ZIP controls within Downloads.
+keep=[]
+for line in block.splitlines(True):
+    if 'mha_zip_' in line or 'Respaldo ZIP' in line or 'Cancelar ZIP' in line or 'video_status' in line or 'Recuperar videos' in line or 'Descarga audio y video' in line:
+        keep.append(line)
+move=''.join(line for line in block.splitlines(True) if line not in keep)
+s=s[:a]+''.join(keep)+s[b:]
+s=change(s,'fn settings_storage(app: &mut App, ui: &mut Ui) {','fn settings_storage(app: &mut App, ui: &mut Ui) {\n    #[cfg(target_os="android")]\n    settings_section(ui,"Biblioteca offline",None,None,|ui|{\n'+move+'\n    });')
+p.write_text(s)
+p=root/"src/downloads.rs";s=p.read_text()
+s+=r'''
+#[cfg(target_os="android")]
+pub fn mha_usage_cached()->u64{
+    use std::sync::atomic::{AtomicBool,AtomicU64,Ordering};
+    static VALUE:AtomicU64=AtomicU64::new(0);
+    static RUNNING:AtomicBool=AtomicBool::new(false);
+    static LAST:std::sync::Mutex<Option<std::time::Instant>>=std::sync::Mutex::new(None);
+    let mut last=LAST.lock().unwrap();
+    if last.is_none_or(|t|t.elapsed().as_secs()>20)&&!RUNNING.swap(true,Ordering::AcqRel){
+        *last=Some(std::time::Instant::now());
+        std::thread::spawn(||{VALUE.store(used_bytes(),Ordering::Release);RUNNING.store(false,Ordering::Release);});
+    }
+    VALUE.load(Ordering::Acquire)
+}
+'''
+p.write_text(s)
+p=root/"mha-native/MhaActivity.java";s=p.read_text()
+s=change(s,'        mhaZipPoll();','        mhaZipPoll();\n        mhaSharePoll();')
+a=s.rfind('\n}')
+s=s[:a]+r'''
+    private void mhaSharePoll(){
+        File request=file("mha-share.json");
+        if(!request.isFile())return;
+        JSONObject job=MhaMediaService.read(request);request.delete();
+        if(job==null)return;
+        try{
+            Intent send=new Intent(Intent.ACTION_SEND);
+            if(job.has("path")){
+                File src=new File(job.getString("path")).getCanonicalFile();
+                String name=src.getName().toLowerCase(java.util.Locale.ROOT);
+                if(!src.isFile()||!(name.endsWith(".m4a")||name.endsWith(".opus")||name.endsWith(".mp3")||name.endsWith(".aac")||name.endsWith(".flac")||name.endsWith(".ogg")))throw new IOException("Audio no disponible");
+                Uri uri=ShareAudio.register(this,src);
+                send.setType(ShareAudio.mime(src));send.putExtra(Intent.EXTRA_STREAM,uri);
+                send.setClipData(ClipData.newRawUri(src.getName(),uri));send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }else{send.setType("text/plain");send.putExtra(Intent.EXTRA_TEXT,job.getString("text"));}
+            startActivity(Intent.createChooser(send,"Compartir canción"));
+        }catch(Exception e){android.widget.Toast.makeText(this,"No se pudo compartir el audio",0).show();}
+    }
+    public static class ShareAudio extends ContentProvider{
+        private static final java.util.Map<String,File> files=new java.util.concurrent.ConcurrentHashMap<>();
+        static Uri register(Context c,File f){
+            String key=java.util.UUID.randomUUID().toString();files.put(key,f);
+            return new Uri.Builder().scheme("content").authority(c.getPackageName()+".shareaudio").appendPath(key).appendPath(f.getName()).build();
+        }
+        static String mime(File f){String n=f.getName().toLowerCase(java.util.Locale.ROOT);
+            if(n.endsWith(".mp3"))return "audio/mpeg";if(n.endsWith(".m4a"))return "audio/mp4";if(n.endsWith(".aac"))return "audio/aac";if(n.endsWith(".flac"))return "audio/flac";return "audio/ogg";}
+        private File get(Uri uri){java.util.List<String> p=uri.getPathSegments();File f=p.size()==2?files.get(p.get(0)):null;if(f==null||!f.isFile())throw new IllegalArgumentException("Audio no disponible");return f;}
+        @Override public boolean onCreate(){return true;}
+        @Override public String getType(Uri uri){return mime(get(uri));}
+        @Override public ParcelFileDescriptor openFile(Uri uri,String mode)throws FileNotFoundException{
+            if(!"r".equals(mode))throw new FileNotFoundException("Solo lectura");return ParcelFileDescriptor.open(get(uri),ParcelFileDescriptor.MODE_READ_ONLY);}
+        @Override public android.database.Cursor query(Uri uri,String[] projection,String selection,String[] args,String order){
+            File f=get(uri);String[] cols=projection==null?new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE}:projection;
+            android.database.MatrixCursor c=new android.database.MatrixCursor(cols);Object[] row=new Object[cols.length];
+            for(int i=0;i<cols.length;i++){if(OpenableColumns.DISPLAY_NAME.equals(cols[i]))row[i]=f.getName();else if(OpenableColumns.SIZE.equals(cols[i]))row[i]=f.length();}
+            c.addRow(row);return c;
+        }
+        @Override public Uri insert(Uri uri,ContentValues values){throw new UnsupportedOperationException();}
+        @Override public int update(Uri uri,ContentValues values,String selection,String[] args){throw new UnsupportedOperationException();}
+        @Override public int delete(Uri uri,String selection,String[] args){throw new UnsupportedOperationException();}
+    }
+'''+s[a:]
+p.write_text(s)
+p=root/"mha-native/repackage.py";s=p.read_text()
+s=change(s,'tree.write(work/"AndroidManifest.xml",encoding="utf-8",xml_declaration=True)','ET.SubElement(app,"provider",{a("name"):"com.hacktex.ytmrs.port.MhaActivity$ShareAudio",a("authorities"):"com.hacktex.ytmrs.port.shareaudio",a("exported"):"false",a("grantUriPermissions"):"true"})\ntree.write(work/"AndroidManifest.xml",encoding="utf-8",xml_declaration=True)')
+p.write_text(s)
