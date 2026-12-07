@@ -3251,6 +3251,18 @@ t=t.replace('    let car_search={#[cfg(target_os="android")]{super::mha_native::
 t=t.replace('    let pick = super::transfer::pick_banner(app, ui);','    let car_search={#[cfg(target_os="android")]{super::mha_native::mha_car()}#[cfg(not(target_os="android"))]{false}};\n    let pick = super::transfer::pick_banner(app, ui);',1)
 s=s[:a]+t+s[b:]
 # Use all the available page width in the car, but preserve original phone layout.
-s=change(s,'        ui.set_max_width((ui.available_width() - 20.0).max(0.0));','''        let gap={#[cfg(target_os="android")]{if super::mha_native::mha_car(){4.0}else{20.0}}#[cfg(not(target_os="android"))]{20.0}};
+s=change(s,'        ui.set_max_width((ui.available_width() - if cfg!(target_os = "android") { 2.0 } else { 20.0 }).max(0.0));','''        let gap={#[cfg(target_os="android")]{if super::mha_native::mha_car(){4.0}else{2.0}}#[cfg(not(target_os="android"))]{20.0}};
         ui.set_max_width((ui.available_width()-gap).max(0.0));''')
+p.write_text(s)
+
+# Compact car navigation and mini-player with larger hit targets.
+p=root/"src/ui/shell.rs";s=p.read_text()
+a=s.index('pub fn mobile_nav(');b=s.index('\n}',a)+2;t=s[a:b]
+t=t.replace('vec2(w,if car{46.0}else{54.0})','vec2(w,if car{r.height()}else{54.0})')
+t=t.replace('theme::regular(10.0),color,(w-5.0).max(10.0)','theme::regular(if car{12.0}else{10.0}),color,(w-5.0).max(10.0)')
+s=s[:a]+t+s[b:]
+a=s.index('pub fn mobile_player(');b=s.index('\n}',a)+2;t=s[a:b]
+t=t.replace('let control=36.0_f32.min((r.width()*0.10).max(27.0));','let control=if car{(r.width()*0.095).clamp(36.0,58.0)}else{36.0_f32.min((r.width()*0.10).max(27.0))};')
+t=t.replace('vec2(control,if car{36.0}else{49.0})','vec2(control,if car{(r.bottom()-y-4.0).max(25.0)}else{49.0})')
+s=s[:a]+t+s[b:]
 p.write_text(s)
