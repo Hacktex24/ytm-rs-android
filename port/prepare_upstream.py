@@ -2984,3 +2984,273 @@ pub fn mha_purge_videos()->anyhow::Result<usize>{
 }
 '''
 p.write_text(s)
+
+
+# Music Mha 0.5.5: dedicated landscape player and full-width car browsing.
+p=root/"Cargo.toml";s=p.read_text()
+s=change(s,'\nversion = "0.5.4"\n','\nversion = "0.5.5"\n')
+p.write_text(s)
+p=root/"src/ui/mod.rs";s=p.read_text()
+# Use the actual root rect rather than the old now-playing overlay + desktop
+# transport panel. There is exactly one surface and one set of touch coordinates.
+s=change(s,'        // How far each album or playlist being downloaded has got, for its cover\'s veil.',r'''        #[cfg(target_os="android")]
+        if mha_native::mha_car() && self.np_open && self.current().is_some() {
+            self.settings_open=false;
+            theme::set_mode(&ctx,false);
+            let rect=screen.intersect(ui.max_rect());
+            let mut player=ui.new_child(egui::UiBuilder::new().scope_id(egui::Id::new("mha-car-player-root")).max_rect(rect));
+            player.set_clip_rect(rect);
+            nowplaying::mha_car_player(self,&mut player,rect,now);
+            self.draw_dialog(&ctx);
+            mha_local::dialog(self,&ctx);
+            mha_native::mha_zip_dialog(self,&ctx);
+            mha_native::mha_share_dialog(self,&ctx);
+            shell::toast(self,&ctx,now);
+            self.autoscroll.after_frame(&ctx);
+            return;
+        }
+        // How far each album or playlist being downloaded has got, for its cover's veil.''')
+# The car player allocates transport itself. Root browsing still has its mini bar.
+s=change(s,'if mha_native::mha_car(){return if self.current().is_none(){0.0}else if self.np_open{92.0}else{51.0};}','if mha_native::mha_car(){return if self.current().is_none()||self.np_open{0.0}else{58.0};}')
+p.write_text(s)
+p=root/"src/ui/nowplaying.rs";s=p.read_text()
+s+=r'''
+#[cfg(target_os="android")]
+fn mha_car_button(ui:&mut Ui,r:Rect,label:&str,active:bool)->bool{
+    let hit=ui.interact(r,ui.scope_id().with(label),Sense::click());
+    let fill=if active{Color32::from_rgb(118,64,150)}else if hit.is_pointer_button_down_on(){Color32::from_gray(85)}else{Color32::from_rgba_unmultiplied(48,43,57,224)};
+    ui.painter().rect_filled(r,5.0,fill);
+    ui.painter().text(r.center(),egui::Align2::CENTER_CENTER,label,theme::semibold((r.height()*0.39).clamp(10.0,16.0)),Color32::WHITE);
+    hit.clicked()
+}
+#[cfg(target_os="android")]
+fn mha_car_audio_only(app:&mut App,ui:&Ui){
+    app.show_video=false;
+    app.actions.push(Action::SongVideo(false));
+    app.np_tab=NpTab::Art;
+    app.video_frame=None;
+    app.video=None;
+    app.glow=None;
+    app.restore_art();
+    ui.ctx().data_mut(|d|{
+        d.remove::<String>(egui::Id::new("mha-car-video-id"));
+        d.remove::<bool>(egui::Id::new("mha-car-video-parked"));
+    });
+    ui.ctx().request_repaint();
+}
+#[cfg(target_os="android")]
+fn mha_car_transport(app:&mut App,ui:&mut Ui,r:Rect){
+    if r.width()<10.0||r.height()<20.0{return}
+    let total=app.audio.status.duration().map(|d|d.as_secs_f32()).or(app.current().and_then(|t|t.duration).map(|d|d as f32)).unwrap_or(0.0);
+    let pos=app.seek_drag.unwrap_or(app.audio.status.position_smooth().as_secs_f32()).clamp(0.0,total.max(0.0));
+    let seek_h=(r.height()*0.25).clamp(14.0,24.0);
+    let seek=Rect::from_min_size(r.min,vec2(r.width(),seek_h));
+    let line=Rect::from_center_size(seek.center(),vec2(seek.width(),4.0));
+    let hit=ui.interact(seek,ui.scope_id().with("mha-car-seek"),Sense::click_and_drag());
+    ui.painter().rect_filled(line,2.0,Color32::from_white_alpha(75));
+    if total>0.0{
+        let x=line.left()+line.width()*pos/total;
+        ui.painter().rect_filled(Rect::from_min_max(line.min,pos2(x,line.bottom())),2.0,app.accent_color());
+        ui.painter().circle_filled(pos2(x,line.center().y),5.0,Color32::WHITE);
+        if (hit.clicked()||hit.dragged()||hit.drag_stopped())&&let Some(p)=hit.interact_pointer_pos(){
+            let at=((p.x-seek.left())/seek.width()).clamp(0.0,1.0)*total;
+            if hit.dragged(){app.seek_drag=Some(at);}else{app.seek_drag=None;app.actions.push(Action::Seek(at));}
+        }
+        if hit.drag_stopped()&&let Some(at)=app.seek_drag.take(){app.actions.push(Action::Seek(at));}
+    }
+    let font=theme::regular(11.0);
+    ui.painter().text(pos2(r.left(),seek.bottom()),egui::Align2::LEFT_TOP,super::fmt_time(pos as u32),font.clone(),Color32::WHITE);
+    ui.painter().text(pos2(r.right(),seek.bottom()),egui::Align2::RIGHT_TOP,super::fmt_time(total as u32),font,Color32::WHITE);
+    let row=Rect::from_min_max(pos2(r.left(),seek.bottom()+13.0),r.max);
+    let w=row.width()/5.0;
+    let size=(row.height()-3.0).max(10.0).min(w-3.0).min(53.0);
+    for (i,glyph) in [icon::SHUFFLE,icon::SKIP_BACK,if app.playing(){icon::PAUSE}else{icon::PLAY},icon::SKIP_FORWARD,icon::REPEAT].into_iter().enumerate(){
+        let cell=Rect::from_min_size(pos2(row.left()+w*i as f32,row.top()),vec2(w,row.height()));
+        let hit=ui.interact(cell,ui.scope_id().with(("mha-car-transport",i)),Sense::click());
+        let active=match i{0=>app.queue.shuffled(),4=>!matches!(app.queue.repeat,super::Repeat::Off),_=>false};
+        if i==2{ui.painter().circle_filled(cell.center(),size/2.0,Color32::WHITE);}
+        else if active||hit.is_pointer_button_down_on(){ui.painter().rect_filled(cell.shrink(3.0),5.0,Color32::from_white_alpha(35));}
+        widgets::icon_at(ui,cell.center(),if i==4&&matches!(app.queue.repeat,super::Repeat::One){icon::REPEAT_1}else{glyph},(size*0.55).clamp(12.0,28.0),if i==2{Color32::from_gray(20)}else if active{app.accent_color()}else{Color32::WHITE});
+        if hit.clicked(){match i{0=>app.toggle_shuffle(),1=>app.prev(),2=>app.toggle(),3=>app.next(),_=>app.queue.repeat=app.queue.repeat.next()}}
+    }
+}
+#[cfg(target_os="android")]
+fn mha_car_video(app:&mut App,ui:&mut Ui,area:Rect,video:&crate::model::Track,now:f64){
+    let id=egui::Id::new("mha-car-video-id");
+    let touched=egui::Id::new("mha-car-video-touched");
+    let parked=egui::Id::new("mha-car-video-parked");
+    let fill_id=egui::Id::new("mha-car-video-fill");
+    let fresh=ui.ctx().data(|d|d.get_temp::<String>(id)).as_deref()!=Some(video.id.as_str());
+    if fresh{ui.ctx().data_mut(|d|{d.insert_temp(id,video.id.clone());d.insert_temp(touched,now);});}
+    ui.painter().rect_filled(area,0.0,Color32::BLACK);
+    // This Android box exposes no reliable vehicle-speed signal. Video is for
+    // parked use only, never infer that a stationary-looking UI means parked.
+    if !ui.ctx().data(|d|d.get_temp::<bool>(parked)).unwrap_or(false){
+        let center=area.center();
+        ui.painter().text(center-vec2(0.0,38.0),egui::Align2::CENTER_CENTER,"Video solo con el vehículo estacionado",theme::bold(17.0),Color32::WHITE);
+        let bw=(area.width()*0.39).min(220.0);
+        if mha_car_button(ui,Rect::from_center_size(center+vec2(-bw*0.56,15.0),vec2(bw,42.0)),"Solo audio",false){mha_car_audio_only(app,ui);}
+        if mha_car_button(ui,Rect::from_center_size(center+vec2(bw*0.56,15.0),vec2(bw,42.0)),"Estoy estacionado",true){
+            ui.ctx().data_mut(|d|{d.insert_temp(parked,true);d.insert_temp(touched,now);});
+            ui.ctx().request_repaint();
+        }
+        return;
+    }
+    let fit_fill=ui.ctx().data(|d|d.get_temp::<bool>(fill_id)).unwrap_or(true);
+    if let Some(tex)=video_frame(app,ui.ctx(),video){
+        let [w,h]=tex.size();let source=vec2(w.max(1) as f32,h.max(1) as f32);
+        let scale=if fit_fill{(area.width()/source.x).max(area.height()/source.y)}else{(area.width()/source.x).min(area.height()/source.y)};
+        let target=Rect::from_center_size(area.center(),source*scale);
+        let painter=ui.painter().with_clip_rect(area);
+        painter.image(tex.id(),target,Rect::from_min_max(pos2(0.0,0.0),pos2(1.0,1.0)),Color32::WHITE);
+    }else{
+        let side=area.height().min(area.width())*0.58;
+        widgets::paint_cover(ui,Rect::from_center_size(area.center(),Vec2::splat(side)),&video.thumbs,4.0,1.0);
+        ui.painter().text(pos2(area.center().x,area.bottom()-24.0),egui::Align2::CENTER_CENTER,"Preparando video…",theme::regular(14.0),Color32::WHITE);
+    }
+    let last=ui.ctx().data(|d|d.get_temp::<f64>(touched)).unwrap_or(now);
+    let show=fresh||!app.playing()||app.seek_drag.is_some()||now-last<4.0;
+    // The video owns the entire surface. When controls are up, only the center
+    // acts as a dismiss target; the overlay buttons get their own hit regions.
+    let tap_area=if show{Rect::from_min_max(area.min+vec2(0.0,area.height()*0.22),area.max-vec2(0.0,area.height()*0.32))}else{area};
+    if ui.interact(tap_area,ui.scope_id().with("mha-car-video-tap"),Sense::click()).clicked(){
+        ui.ctx().data_mut(|d|d.insert_temp(touched,if show&&app.playing(){now-5.0}else{now}));
+        ui.ctx().request_repaint();
+    }
+    if !show{return}
+    ui.ctx().request_repaint_after(Duration::from_millis(150));
+    let head_h=(area.height()*0.19).clamp(38.0,58.0);
+    let tail_h=(area.height()*0.29).clamp(66.0,105.0);
+    let head=Rect::from_min_size(area.min,vec2(area.width(),head_h));
+    let tail=Rect::from_min_max(pos2(area.left(),area.bottom()-tail_h),area.max);
+    ui.painter().rect_filled(head,0.0,Color32::from_black_alpha(185));
+    ui.painter().rect_filled(tail,0.0,Color32::from_black_alpha(185));
+    let inset=8.0;
+    let bw=(area.width()*0.22).clamp(78.0,145.0);
+    let bh=(head_h-2.0*inset).max(24.0);
+    let audio=Rect::from_min_size(pos2(head.right()-bw-inset,head.top()+inset),vec2(bw,bh));
+    if mha_car_button(ui,audio,"Solo audio",true){mha_car_audio_only(app,ui);return}
+    let mode=Rect::from_min_size(pos2(audio.left()-bw-6.0,head.top()+inset),vec2(bw,bh));
+    if mha_car_button(ui,mode,if fit_fill{"Ajustar video"}else{"Llenar pantalla"},false){
+        ui.ctx().data_mut(|d|{d.insert_temp(fill_id,!fit_fill);d.insert_temp(touched,now);});
+    }
+    let dl=Rect::from_min_size(pos2(head.left()+inset,head.top()+inset),vec2((bw*0.62).max(50.0),bh));
+    let saved=crate::video::mha_local_stream(&video.id).is_some();
+    if mha_car_button(ui,dl,if saved{"Guardado"}else{"Guardar"},saved)&&!saved{
+        if let Some(song)=app.current().cloned(){app.backend.mha_queue_video(song,video.clone(),app.video_quality.min(720));app.toast("Video agregado a descargas".to_owned());}
+        ui.ctx().data_mut(|d|d.insert_temp(touched,now));
+    }
+    let text_x=dl.right()+8.0;
+    widgets::text_at_elided(ui,pos2(text_x,head.top()+9.0),&video.title,theme::semibold(14.0),Color32::WHITE,(mode.left()-text_x-5.0).max(1.0));
+    widgets::text_at_elided(ui,pos2(text_x,head.top()+26.0),&video.artist_line(),theme::regular(11.0),Color32::from_gray(215),(mode.left()-text_x-5.0).max(1.0));
+    let controls=tail.shrink2(vec2(12.0,5.0));
+    mha_car_transport(app,ui,controls);
+    if ui.input(|i|i.pointer.any_down())&&ui.rect_contains_pointer(tail){ui.ctx().data_mut(|d|d.insert_temp(touched,now));}
+}
+#[cfg(target_os="android")]
+pub(super) fn mha_car_player(app:&mut App,ui:&mut Ui,area:Rect,now:f64){
+    let Some(track)=app.current().cloned()else{return};
+    if let Some(video)=app.shown_video().cloned(){
+        mha_car_video(app,ui,area,&video,now);return;
+    }
+    ui.ctx().data_mut(|d|{d.remove::<String>(egui::Id::new("mha-car-video-id"));d.remove::<bool>(egui::Id::new("mha-car-video-parked"));});
+    if app.video.take().is_some(){app.video_frame=None;app.glow=None;app.restore_art();}
+    ui.painter().rect_filled(area,0.0,Color32::from_rgb(24,20,33));
+    let r=area.shrink2(vec2(10.0,8.0));
+    let head_h=(r.height()*0.13).clamp(32.0,46.0);
+    let header=Rect::from_min_size(r.min,vec2(r.width(),head_h));
+    let back=Rect::from_min_size(header.min,vec2(45.0,head_h));
+    if mha_car_button(ui,back,"‹",false){app.np_open=false;return}
+    let tab_w=((r.width()-55.0)/3.0).min(118.0);
+    let tabs=[("Reproductor",NpTab::Art),("Letras",NpTab::Lyrics),("Cola",NpTab::UpNext)];
+    for (i,(label,tab)) in tabs.into_iter().enumerate(){
+        let rect=Rect::from_min_size(pos2(header.right()-(3-i) as f32*(tab_w+4.0),header.top()),vec2(tab_w,head_h));
+        if mha_car_button(ui,rect,label,app.np_tab==tab){app.np_tab=tab;}
+    }
+    widgets::text_at_elided(ui,pos2(back.right()+8.0,header.center().y-9.0),&track.title,theme::semibold(14.0),Color32::WHITE,(header.width()-3.0*(tab_w+4.0)-65.0).max(1.0));
+    let bar_h=(r.height()*0.28).clamp(68.0,104.0);
+    let transport=Rect::from_min_max(pos2(r.left()+4.0,r.bottom()-bar_h),r.max-vec2(4.0,0.0));
+    let content=Rect::from_min_max(pos2(r.left(),header.bottom()+7.0),pos2(r.right(),transport.top()-8.0));
+    if app.np_tab==NpTab::Lyrics{
+        let mut child=ui.new_child(egui::UiBuilder::new().max_rect(content));child.set_clip_rect(content);
+        lyrics_panel(app,&mut child,content,now,true);
+    }else if app.np_tab==NpTab::UpNext{
+        let mut child=ui.new_child(egui::UiBuilder::new().max_rect(content));child.set_clip_rect(content);
+        super::shell::queue_list(app,&mut child,"mha-car-queue");
+    }else{
+        let side=content.height().min(content.width()*0.37).max(1.0);
+        let art=Rect::from_center_size(pos2(content.left()+side/2.0,content.center().y),Vec2::splat(side));
+        widgets::paint_cover(ui,art,&track.thumbs,5.0,1.0);
+        let info=Rect::from_min_max(pos2(art.right()+14.0,content.top()),content.max);
+        let tw=info.width().max(1.0);
+        widgets::text_at_elided(ui,info.min+vec2(0.0,4.0),&track.title,theme::bold((info.height()*0.14).clamp(17.0,25.0)),Color32::WHITE,tw);
+        widgets::text_at_elided(ui,info.min+vec2(0.0,32.0),&track.artist_line(),theme::regular(14.0),Color32::from_gray(210),tw);
+        let button_h=(info.height()*0.24).clamp(26.0,42.0);
+        let switch=Rect::from_min_size(pos2(info.left(),info.top()+52.0),vec2((tw*0.58).max(1.0),button_h));
+        let has=track.has_video()||app.song_video().is_some();
+        if mha_car_button(ui,switch,if app.show_video&&!has{"Buscando video…"}else{"Ver video"},has){
+            if track.has_video(){if !app.show_video{app.actions.push(Action::ToggleVideo);}else{app.play_listed_upload();}}
+            else{app.actions.push(Action::SongVideo(true));}
+        }
+        let ar=Rect::from_min_max(pos2(info.left(),switch.bottom()+4.0),info.max);
+        if ar.height()>=38.0{
+            let mut child=ui.new_child(egui::UiBuilder::new().max_rect(ar).layout(egui::Layout::top_down(egui::Align::Min)));
+            child.set_clip_rect(ar);child.set_max_width(ar.width());
+            mobile_song_actions(app,&mut child,&track);
+            let jump=ui.ctx().data(|d|d.get_temp::<bool>(egui::Id::unique("mha-scroll-queue"))).unwrap_or(false);
+            if jump{ui.ctx().data_mut(|d|d.insert_temp(egui::Id::unique("mha-scroll-queue"),false));app.np_tab=NpTab::UpNext;}
+        }
+    }
+    ui.painter().rect_filled(transport.expand2(vec2(4.0,3.0)),5.0,Color32::from_rgb(39,34,50));
+    mha_car_transport(app,ui,transport);
+}
+'''
+p.write_text(s)
+p=root/"src/ui/pages.rs";s=p.read_text()
+# The old shelf sized cards from remaining vertical room and capped them at
+# 100 points, leaving half the horizontal screen unused. Use width instead.
+s=change(s,'    let h=ui.available_height().min(ui.ctx().content_rect().height()-120.0);\n    let side=((h-52.0)*0.5-17.0).clamp(40.0,100.0).min((ui.available_width()/3.0).max(40.0));\n    let rows=if n>1{2}else{1};','''    let rows=if n>1{2}else{1};
+    let room=ui.available_width().max(1.0);
+    let visible=n.div_ceil(rows).clamp(3,6);
+    let side=((room-8.0*(visible-1) as f32)/visible as f32).max(1.0);
+    let label_h=22.0;''')
+s=change(s,'ui.allocate_exact_size(vec2(side,side+18.0),Sense::click())','ui.allocate_exact_size(vec2(side,side+label_h),Sense::click())')
+s=change(s,'&c.title,theme::regular(11.0),theme::text(),side);','&c.title,theme::semibold(13.0),theme::text(),side);')
+# Make the search top result a shallow, full-width row in car mode.
+s=change(s,'fn top_result(ui: &mut Ui, c: &Card, liked: bool, pick: bool, acts: &mut Vec<Action>) {','''fn top_result(ui: &mut Ui, c: &Card, liked: bool, pick: bool, acts: &mut Vec<Action>) {
+    #[cfg(target_os="android")]
+    if super::mha_native::mha_car(){
+        ui.label(RichText::new(crate::tr!("nav-top-result")).font(theme::bold(18.0)));
+        let w=ui.available_width().max(1.0);
+        let h=(ui.ctx().content_rect().height()*0.22).clamp(60.0,92.0);
+        let (r,hit)=ui.allocate_exact_size(vec2(w,h),Sense::click());
+        ui.painter().rect_filled(r,5.0,theme::glass(0.13));
+        let art=Rect::from_min_size(r.min+vec2(5.0,5.0),Vec2::splat(h-10.0));
+        paint_cover(ui,art,&c.thumbs,5.0,1.0);
+        let pc=pos2(r.right()-h*0.5,r.center().y);
+        let play=ui.interact(Rect::from_center_size(pc,Vec2::splat(h*0.76)),hit.id.with("car-top-play"),Sense::click());
+        let active=widgets::active_state(ui,&c.target);
+        ui.painter().circle_filled(pc,h*0.32,Color32::WHITE);
+        widgets::play_pause_glyph(ui,pc,12.0,Color32::from_gray(20),active==Some(true));
+        let x=art.right()+12.0;let tw=(pc.x-h*0.5-x).max(1.0);
+        widgets::text_at_elided(ui,pos2(x,r.top()+h*0.18),&c.title,theme::bold(20.0),theme::text(),tw);
+        widgets::text_at_elided(ui,pos2(x,r.top()+h*0.58),&c.subtitle,theme::regular(13.0),theme::text_dim(),tw);
+        if play.clicked(){acts.push(match &c.target{_ if active.is_some()=>Action::TogglePlay,Target::Song(t)=>Action::Radio(t.clone()),t=>Action::PlayCollection(t.clone(),false)});}
+        else if hit.clicked(){acts.push(match &c.target{Target::Song(t) if pick=>Action::TransferPick(t.clone()),t=>Action::Open(t.clone())});}
+        hit.context_menu(|ui|widgets::card_menu_contents(ui,c,liked,None,acts));
+        return;
+    }''')
+s=change(s,'    if ui.available_width() >= TOP_RESULT_W + TOP_RESULT_GAP + SONGS_MIN_W {','''    let car_search={#[cfg(target_os="android")]{super::mha_native::mha_car()}#[cfg(not(target_os="android"))]{false}};
+    if !car_search && ui.available_width() >= TOP_RESULT_W + TOP_RESULT_GAP + SONGS_MIN_W {''')
+s=change(s,'            ui.add_space(26.0);\n            songs(ui, acts);','            ui.add_space(if car_search{6.0}else{26.0});\n            songs(ui, acts);')
+# Shorter vertical gaps make the first few results immediately visible.
+a=s.index('fn search(app:');b=s.index('\n/// The videos the search page shows',a)
+t=s[a:b].replace('ui.add_space(26.0);','ui.add_space(if car_search{10.0}else{26.0});')
+# car_search must be in scope before the closures.
+t=t.replace('    let car_search={#[cfg(target_os="android")]{super::mha_native::mha_car()}#[cfg(not(target_os="android"))]{false}};\n','')
+t=t.replace('    let pick = super::transfer::pick_banner(app, ui);','    let car_search={#[cfg(target_os="android")]{super::mha_native::mha_car()}#[cfg(not(target_os="android"))]{false}};\n    let pick = super::transfer::pick_banner(app, ui);',1)
+s=s[:a]+t+s[b:]
+# Use all the available page width in the car, but preserve original phone layout.
+s=change(s,'        ui.set_max_width((ui.available_width() - 20.0).max(0.0));','''        let gap={#[cfg(target_os="android")]{if super::mha_native::mha_car(){4.0}else{20.0}}#[cfg(not(target_os="android"))]{20.0}};
+        ui.set_max_width((ui.available_width()-gap).max(0.0));''')
+p.write_text(s)
