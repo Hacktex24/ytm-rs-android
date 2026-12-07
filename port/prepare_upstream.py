@@ -2619,3 +2619,368 @@ p.write_text(s)
 p=root/"mha-native/repackage.py";s=p.read_text()
 s=change(s,'tree.write(work/"AndroidManifest.xml",encoding="utf-8",xml_declaration=True)','ET.SubElement(app,"provider",{a("name"):"com.hacktex.ytmrs.port.MhaActivity$ShareAudio",a("authorities"):"com.hacktex.ytmrs.port.shareaudio",a("exported"):"false",a("grantUriPermissions"):"true"})\ntree.write(work/"AndroidManifest.xml",encoding="utf-8",xml_declaration=True)')
 p.write_text(s)
+
+
+# Music Mha 0.5.4: independent cancellable video queue and confirmed library cleanup.
+p=root/"Cargo.toml";s=p.read_text();s=change(s,'\nversion = "0.5.3"\n','\nversion = "0.5.4"\n');p.write_text(s)
+p=root/"src/backend.rs";s=p.read_text()
+# The 20-second listener now owns automatic pairing; explicit audio-only downloads
+# (including share) must never implicitly create video jobs.
+s=change(s,'        #[cfg(target_os="android")]\n        if !t.has_video(){self.mha_enqueue_pair(t.clone(),None,720,false);}\n        // One save of a song at a time:','        #[cfg(target_os="android")]\n        anyhow::ensure!(!mha_purge_busy(),"Limpieza de biblioteca en curso");\n        // One save of a song at a time:')
+s=change(s,'        #[cfg(target_os="android")]\n        for t in &listed{self.mha_enqueue_pair(t.clone(),None,720,false);}\n        let skipped = listed.len() - todo.len();','        let skipped = listed.len() - todo.len();')
+# Global notification controls remain able to stop both audio and video.
+s=change(s,'    pub fn mha_download_control(&self,cmd:&str){','''    pub fn mha_download_control(&self,cmd:&str){
+        match cmd{"downloads_cancel"=>self.mha_video_control("cancel"),"downloads_pause"=>self.mha_video_control("pause"),"downloads_resume"=>self.mha_video_control("resume"),_=>{}}
+''')
+s=change(s,'                MHA_VIDEO_CANCEL.fetch_add(1,std::sync::atomic::Ordering::Relaxed);\n','')
+s=change(s,'        q.mha_paused=MHA_DOWNLOAD_PAUSED.load(std::sync::atomic::Ordering::Relaxed);\n        let _=self.tx.send(q.snapshot());','        q.mha_paused=MHA_DOWNLOAD_PAUSED.load(std::sync::atomic::Ordering::Relaxed);\n        mha_queue_persist(&q);\n        let _=self.tx.send(q.snapshot());')
+s=change(s,'while MHA_DOWNLOAD_PAUSED.load(Ordering::Relaxed)&&ticket==MHA_VIDEO_CANCEL.load(Ordering::Relaxed)','while mha_pair_paused()&&ticket==MHA_VIDEO_CANCEL.load(Ordering::Relaxed)')
+# Replace only the 0.5.3 queue implementation; preserve existing offline video helpers.
+a=s.index('#[cfg(target_os="android")]\n#[derive(Clone,serde::Serialize,serde::Deserialize)]\nstruct MhaVideoJob')
+s=s[:a]+r'''
+#[cfg(target_os="android")]
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
+struct MhaVideoJob{song:Track,video:Option<Track>,height:u32}
+#[cfg(target_os="android")]
+static MHA_PAIR_WORKER:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os="android")]
+static MHA_PAIR_ACTIVE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os="android")]
+static MHA_PAIR_RECOVERY:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os="android")]
+static MHA_PAIR_LOCK:std::sync::Mutex<()>=std::sync::Mutex::new(());
+#[cfg(target_os="android")]
+static MHA_PAIR_PAUSED:std::sync::LazyLock<std::sync::atomic::AtomicBool>=std::sync::LazyLock::new(||{
+    // An old 0.5.3 queue must never restart downloading immediately after update.
+    let state=std::fs::read_to_string(crate::data_dir().join("mha-video-paused")).ok();
+    let paused=state.as_deref().map(|s|s.trim()=="1").unwrap_or_else(||mha_pair_queue().is_dir());
+    std::sync::atomic::AtomicBool::new(paused)
+});
+#[cfg(target_os="android")]
+static MHA_PURGE_BUSY:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os="android")]
+static MHA_PURGE_STATUS:std::sync::Mutex<String>=std::sync::Mutex::new(String::new());
+#[cfg(target_os="android")]
+static MHA_PAIR_COUNTS:std::sync::Mutex<(usize,usize,usize,usize)>=std::sync::Mutex::new((0,0,0,0));
+#[cfg(target_os="android")]
+pub fn mha_pair_counts()->(usize,usize,usize,usize){*MHA_PAIR_COUNTS.lock().unwrap()}
+#[cfg(target_os="android")]
+pub fn mha_purge_busy()->bool{MHA_PURGE_BUSY.load(std::sync::atomic::Ordering::Acquire)}
+#[cfg(target_os="android")]
+pub fn mha_purge_status()->String{MHA_PURGE_STATUS.lock().unwrap().clone()}
+#[cfg(target_os="android")]
+pub fn mha_pair_paused()->bool{MHA_PAIR_PAUSED.load(std::sync::atomic::Ordering::Acquire)}
+#[cfg(target_os="android")]
+fn mha_pair_pause(on:bool){
+    MHA_PAIR_PAUSED.store(on,std::sync::atomic::Ordering::Release);
+    let _=std::fs::write(crate::data_dir().join("mha-video-paused"),if on{b"1"}else{b"0"});
+}
+#[cfg(target_os="android")]
+pub fn mha_auto_video()->bool{crate::data_dir().join("mha-auto-video").is_file()}
+#[cfg(target_os="android")]
+pub fn mha_set_auto_video(on:bool){
+    let p=crate::data_dir().join("mha-auto-video");
+    if on{let _=std::fs::write(p,b"1");}else{let _=std::fs::remove_file(p);}
+}
+#[cfg(target_os="android")]
+fn mha_pair_key(id:&str)->String{use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(id.as_bytes()))}
+#[cfg(target_os="android")]
+fn mha_pair_queue()->std::path::PathBuf{crate::data_dir().join("mha-video-queue")}
+#[cfg(target_os="android")]
+fn mha_pair_done(id:&str)->std::path::PathBuf{crate::data_dir().join("mha-video-checked").join(mha_pair_key(id))}
+#[cfg(target_os="android")]
+fn mha_pair_enqueue(job:MhaVideoJob,force:bool,ticket:u64){
+    use std::sync::atomic::Ordering;
+    if mha_purge_busy()||ticket!=MHA_VIDEO_CANCEL.load(Ordering::Acquire){return}
+    let _lock=MHA_PAIR_LOCK.lock().unwrap();
+    if mha_purge_busy()||ticket!=MHA_VIDEO_CANCEL.load(Ordering::Acquire){return}
+    if crate::video::mha_saved_pair(&job.song.id).is_some(){return}
+    let done=mha_pair_done(&job.song.id);
+    if !force&&done.exists(){return}
+    let path=mha_pair_queue().join(format!("{}.json",mha_pair_key(&job.song.id)));
+    let exists=path.exists();
+    if !force&&exists{return}
+    if let Ok(bytes)=serde_json::to_vec(&job){
+        if crate::mha_portable::atomic(&path,&bytes).is_ok()&&!exists{MHA_PAIR_COUNTS.lock().unwrap().0+=1;}
+    }
+}
+#[cfg(target_os="android")]
+fn mha_pair_cancel(){
+    use std::sync::atomic::Ordering;
+    mha_pair_pause(true);
+    MHA_VIDEO_CANCEL.fetch_add(1,Ordering::AcqRel);
+    let _lock=MHA_PAIR_LOCK.lock().unwrap();
+    let dir=mha_pair_queue();
+    if dir.exists(){
+        let old=crate::data_dir().join(format!("mha-video-cancelled-{}",crate::unix_secs()));
+        if std::fs::rename(&dir,&old).is_ok(){
+            std::thread::spawn(move||{let _=std::fs::remove_dir_all(old);});
+        }else{
+            // Keep paused and remove only queue entries, never downloaded media.
+            std::thread::spawn(move||{
+                let _lock=MHA_PAIR_LOCK.lock().unwrap();
+                let _=std::fs::remove_dir_all(dir);
+            });
+        }
+    }
+    MHA_PAIR_COUNTS.lock().unwrap().0=0;
+    *MHA_VIDEO_STATUS.lock().unwrap()="Recuperación cancelada; descargas guardadas conservadas".into();
+    crate::mha_diag::event("video_control","cancel");
+}
+#[cfg(target_os="android")]
+struct MhaPairActive;
+#[cfg(target_os="android")]
+impl Drop for MhaPairActive{fn drop(&mut self){MHA_PAIR_ACTIVE.store(false,std::sync::atomic::Ordering::Release);}}
+#[cfg(target_os="android")]
+struct MhaRecoveryActive;
+#[cfg(target_os="android")]
+impl Drop for MhaRecoveryActive{fn drop(&mut self){MHA_PAIR_RECOVERY.store(false,std::sync::atomic::Ordering::Release);}}
+#[cfg(target_os="android")]
+impl Backend{
+    pub fn mha_video_control(&self,cmd:&str){
+        match cmd{
+            "pause"=>{mha_pair_pause(true);*MHA_VIDEO_STATUS.lock().unwrap()="Videos en pausa".into();},
+            "resume"=>{if !mha_purge_busy(){mha_pair_pause(false);*MHA_VIDEO_STATUS.lock().unwrap()="Reanudando videos".into();}},
+            "cancel"=>mha_pair_cancel(),
+            _=>return,
+        }
+        crate::mha_diag::event("video_control",cmd);self.wake();
+    }
+    pub fn mha_auto_pair(&self,song:Track,height:u32){
+        if !mha_auto_video()||mha_purge_busy(){return}
+        let ticket=MHA_VIDEO_CANCEL.load(std::sync::atomic::Ordering::Acquire);
+        std::thread::spawn(move||{mha_pair_enqueue(MhaVideoJob{song,video:None,height},false,ticket);});
+    }
+    pub fn mha_queue_video(&self,song:Track,video:Track,height:u32){
+        if mha_purge_busy(){return}
+        let ticket=MHA_VIDEO_CANCEL.load(std::sync::atomic::Ordering::Acquire);
+        // An explicit new request is allowed after cancellation, but must not
+        // silently unpause the other jobs.
+        std::thread::spawn(move||{mha_pair_enqueue(MhaVideoJob{song,video:Some(video),height},true,ticket);});
+        *MHA_VIDEO_STATUS.lock().unwrap()=if mha_pair_paused(){"Video en cola (en pausa)"}else{"Video en cola"}.into();
+        self.mha_start_video_queue();
+    }
+    pub fn mha_recover_videos(&self){
+        use std::sync::atomic::Ordering;
+        if mha_purge_busy()||MHA_PAIR_RECOVERY.swap(true,Ordering::AcqRel){return}
+        let ticket=MHA_VIDEO_CANCEL.load(Ordering::Acquire);
+        mha_pair_pause(false);
+        *MHA_VIDEO_STATUS.lock().unwrap()="Preparando recuperación de videos".into();
+        std::thread::spawn(move||{
+            let _active=MhaRecoveryActive;
+            let tracks=crate::downloads::all();let n=tracks.len();
+            for t in tracks{
+                while mha_pair_paused()&&ticket==MHA_VIDEO_CANCEL.load(Ordering::Acquire){std::thread::sleep(std::time::Duration::from_millis(200));}
+                if ticket!=MHA_VIDEO_CANCEL.load(Ordering::Acquire)||mha_purge_busy(){return}
+                if !t.has_video(){mha_pair_enqueue(MhaVideoJob{song:t,video:None,height:720},false,ticket);}
+            }
+            crate::mha_diag::event("video_recovery",&format!("library={n}"));
+        });
+        self.mha_start_video_queue();
+    }
+    pub fn mha_start_video_queue(&self){
+        use std::sync::atomic::Ordering;
+        if MHA_PAIR_WORKER.swap(true,Ordering::AcqRel){return}
+        let this=self.clone();
+        self.rt.spawn(async move{
+            let initial=std::fs::read_dir(mha_pair_queue()).into_iter().flatten().filter_map(Result::ok).filter(|e|e.path().extension().is_some_and(|x|x=="json")).count();
+            MHA_PAIR_COUNTS.lock().unwrap().0=initial;
+            loop{
+                tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+                if mha_pair_paused()||mha_purge_busy()||crate::downloads::scanning()||crate::mha_portable::busy(){continue}
+                let ticket=MHA_VIDEO_CANCEL.load(Ordering::Acquire);
+                let next={
+                    let _lock=MHA_PAIR_LOCK.lock().unwrap();
+                    if mha_pair_paused()||ticket!=MHA_VIDEO_CANCEL.load(Ordering::Acquire){None}else{
+                        std::fs::read_dir(mha_pair_queue()).into_iter().flatten().filter_map(Result::ok).map(|e|e.path()).find(|p|p.extension().is_some_and(|x|x=="json"))
+                        .and_then(|path|std::fs::read(&path).ok().and_then(|b|serde_json::from_slice::<MhaVideoJob>(&b).ok()).map(|job|(path,job)))
+                    }
+                };
+                let Some((path,job))=next else{continue};
+                MHA_PAIR_ACTIVE.store(true,Ordering::Release);let _active=MhaPairActive;
+                if mha_purge_busy()||ticket!=MHA_VIDEO_CANCEL.load(Ordering::Acquire){continue}
+                let song=job.song;
+                *MHA_VIDEO_STATUS.lock().unwrap()=format!("Video: {}",song.title);
+                crate::mha_diag::event("video_download_request",&song.id);
+                let mut result=Err(anyhow::anyhow!("Video no disponible"));
+                let mut unavailable=false;
+                for _ in 0..2{
+                    if ticket!=MHA_VIDEO_CANCEL.load(Ordering::Acquire){break}
+                    while mha_pair_paused()&&ticket==MHA_VIDEO_CANCEL.load(Ordering::Acquire){tokio::time::sleep(std::time::Duration::from_millis(200)).await;}
+                    if ticket!=MHA_VIDEO_CANCEL.load(Ordering::Acquire){break}
+                    let attempt: anyhow::Result<bool>=async{
+                        if crate::video::mha_saved_pair(&song.id).is_some(){return Ok(true)}
+                        let video=match job.video.clone(){Some(v)=>v,None=>match this.music_video(&song).await?{Some(v)=>v.video,None=>return Ok(false)}};
+                        while mha_pair_paused()&&ticket==MHA_VIDEO_CANCEL.load(Ordering::Acquire){tokio::time::sleep(std::time::Duration::from_millis(200)).await;}
+                        anyhow::ensure!(ticket==MHA_VIDEO_CANCEL.load(Ordering::Acquire),"Video cancelado");
+                        let root=crate::mha_portable::root();
+                        // Audio is saved by the ordinary queue. Reuse it for the clip
+                        // instead of storing a duplicate audio rendition.
+                        if crate::downloads::path(&song.id).is_none(){
+                            this.download(&song,None,true,None).await?;
+                        }
+                        while mha_pair_paused()&&ticket==MHA_VIDEO_CANCEL.load(Ordering::Acquire){tokio::time::sleep(std::time::Duration::from_millis(200)).await;}
+                        anyhow::ensure!(ticket==MHA_VIDEO_CANCEL.load(Ordering::Acquire),"Video cancelado");
+                        if crate::video::mha_local_stream(&video.id).is_none(){
+                            let vd=this.api.visitor_data(false).await?;
+                            let stream=innertube::video_stream(&this.http(),&video.id,&vd,job.height.min(720) as u64).await?;
+                            let http=this.http();let id=video.id.clone();let dest=root.clone();
+                            tokio::task::spawn_blocking(move||crate::video::mha_save_offline(&stream,&http,&id,ticket,&dest)).await??;
+                        }
+                        anyhow::ensure!(ticket==MHA_VIDEO_CANCEL.load(Ordering::Acquire),"Video cancelado");
+                        anyhow::ensure!(crate::mha_portable::root()==root,"Download folder changed");
+                        crate::downloads::link_video(&song.id,&video.id);
+                        crate::video::mha_save_pair(&song.id,&video)?;Ok(true)
+                    }.await;
+                    match attempt{Ok(true)=>{result=Ok(());break},Ok(false)=>{unavailable=true;break},Err(e)=>{result=Err(e);}}
+                }
+                let _lock=MHA_PAIR_LOCK.lock().unwrap();
+                if ticket!=MHA_VIDEO_CANCEL.load(Ordering::Acquire){continue}
+                let state=if unavailable{"sin_video"}else if result.is_ok(){"guardado"}else{"error"};
+                let done=mha_pair_done(&song.id);if let Some(parent)=done.parent(){let _=std::fs::create_dir_all(parent);}
+                if std::fs::write(done,state).is_ok()&&std::fs::remove_file(&path).is_ok(){
+                    let mut c=MHA_PAIR_COUNTS.lock().unwrap();c.0=c.0.saturating_sub(1);
+                    if unavailable{c.2+=1;}else if result.is_ok(){c.1+=1;}else{c.3+=1;}
+                }
+                if let Err(e)=&result{if !unavailable{crate::mha_diag::event("video_download_error",&format!("id={} cause={}",song.id,mha_failure(e)));}}
+                crate::mha_diag::event("video_download",&format!("id={} status={state}",song.id));
+                *MHA_VIDEO_STATUS.lock().unwrap()=format!("Video: {state} · {}",song.title);this.wake();
+            }
+        });
+    }
+    pub fn mha_purge_library(&self,video:bool){
+        use std::sync::atomic::Ordering;
+        if MHA_PURGE_BUSY.swap(true,Ordering::AcqRel){return}
+        *MHA_PURGE_STATUS.lock().unwrap()="Deteniendo operaciones antes de borrar".into();
+        self.mha_video_control("cancel");
+        if !video{self.mha_download_control("downloads_cancel");}
+        let this=self.clone();
+        std::thread::spawn(move||{
+            let result=(||->anyhow::Result<String>{
+                for _ in 0..300{
+                    let saving=!this.batch.lock().unwrap().saving.is_empty();
+                    if !MHA_PAIR_ACTIVE.load(Ordering::Acquire)&&!MHA_PAIR_RECOVERY.load(Ordering::Acquire)&&!saving{break}
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                anyhow::ensure!(!MHA_PAIR_ACTIVE.load(Ordering::Acquire)&&!MHA_PAIR_RECOVERY.load(Ordering::Acquire)&&this.batch.lock().unwrap().saving.is_empty(),"Todavía hay transferencias activas. Intenta nuevamente.");
+                anyhow::ensure!(!crate::downloads::scanning()&&!crate::downloads::migrating()&&!crate::mha_portable::busy()&&!crate::data_dir().join("mha-zip-active").exists()&&!crate::downloads::mha_zip_busy(),"Hay una operación de biblioteca o ZIP activa.");
+                if video{
+                    let n=crate::video::mha_purge_videos()?;
+                    let checked=crate::data_dir().join("mha-video-checked");
+                    if checked.is_dir(){std::fs::remove_dir_all(checked)?;}
+                    *MHA_PAIR_COUNTS.lock().unwrap()=(0,0,0,0);
+                    Ok(format!("Biblioteca de videos borrada: {n} archivos. Audio conservado."))
+                }else{
+                    let (n,failed)=crate::downloads::mha_purge_audio()?;
+                    Ok(format!("Música borrada: {n} archivos; omitidos o errores: {failed}. Listas y videos conservados."))
+                }
+            })();
+            *MHA_PURGE_STATUS.lock().unwrap()=result.unwrap_or_else(|e|format!("No se completó el borrado: {e}"));
+            MHA_PURGE_BUSY.store(false,Ordering::Release);this.wake();
+        });
+    }
+}
+'''
+p.write_text(s)
+p=root/"src/ui/mod.rs";s=p.read_text()
+s=change(s,'                if self.mobile_auto_download && !crate::downloads::is_listed(&t) && !self.jam.guest(){\n                    self.actions.push(Action::Download(t));\n                }','''                if self.mobile_auto_download && !self.jam.guest() && !crate::backend::mha_purge_busy(){
+                    if crate::backend::mha_auto_video(){self.backend.mha_auto_pair(t.clone(),self.video_quality.min(720));}
+                    if !crate::downloads::is_listed(&t){self.actions.push(Action::Download(t));}
+                }''')
+p.write_text(s)
+p=root/"src/ui/pages.rs";s=p.read_text()
+s=change(s,'    ui.checkbox(&mut app.mobile_auto_download,"Descargar canciones escuchadas (20 s)");','''    ui.checkbox(&mut app.mobile_auto_download,"Descarga automática después de 20 s");
+    let mut auto_video=crate::backend::mha_auto_video();
+    if ui.add_enabled(app.mobile_auto_download,egui::Checkbox::new(&mut auto_video,"Incluir videos en descarga automática")).changed(){crate::backend::mha_set_auto_video(auto_video);}
+    ui.label("Desactivado: solo audio. Si desactivas los 20 s, no se descargan automáticamente ni música ni videos.");''')
+s=change(s,'            let video_status=crate::backend::mha_video_status();if !video_status.is_empty(){ui.label(video_status);ui.horizontal_wrapped(|ui|{if ui.button("Pausar").clicked(){app.backend.mha_download_control("downloads_pause");}if ui.button("Continuar").clicked(){app.backend.mha_download_control("downloads_resume");}if ui.button("Cancelar").clicked(){app.backend.mha_download_control("downloads_cancel");}});}','''            ui.heading("Recuperación de videos");
+            let (pending,done,none,failed)=crate::backend::mha_pair_counts();
+            ui.label(format!("Pendientes: {pending} · Guardados: {done} · Sin video: {none} · Fallidos: {failed}"));
+            ui.label(if crate::backend::mha_pair_paused(){"En pausa"}else{"Cola habilitada"});
+            ui.label(crate::backend::mha_video_status());
+            ui.horizontal_wrapped(|ui|{
+                if ui.button("Pausar videos").clicked(){app.backend.mha_video_control("pause");}
+                if ui.add_enabled(!crate::backend::mha_purge_busy(),egui::Button::new("Continuar videos")).clicked(){app.backend.mha_video_control("resume");}
+                if ui.button("Cancelar videos").clicked(){app.backend.mha_video_control("cancel");}
+            });''')
+s=change(s,'            if ui.button("Recuperar videos de descargas existentes").clicked(){app.backend.mha_recover_videos();}','''            if ui.add_enabled(!crate::backend::mha_purge_busy(),egui::Button::new("Recuperar videos de descargas existentes")).clicked(){app.backend.mha_recover_videos();}
+            ui.add_space(8.0);ui.heading("Eliminar descargas");
+            let purge_id=egui::Id::new("mha-confirm-purge");
+            let mut purge=ui.ctx().data(|d|d.get_temp::<u8>(purge_id)).unwrap_or(0);
+            let enabled=!crate::backend::mha_purge_busy()&&!crate::downloads::scanning()&&!crate::downloads::migrating()&&!crate::downloads::mha_zip_busy();
+            if ui.add_enabled(enabled,egui::Button::new("Borrar biblioteca de videos")).clicked(){purge=1;}
+            if ui.add_enabled(enabled,egui::Button::new("Borrar biblioteca de música")).clicked(){purge=2;}
+            if purge!=0{
+                let modal=egui::Modal::new(purge_id).show(ui.ctx(),|ui|{
+                    ui.heading(if purge==1{"¿Borrar todos los videos guardados?"}else{"¿Borrar toda la música descargada?"});
+                    ui.label(if purge==1{"Se eliminan los videos offline de la carpeta actual. Se conserva el audio."}else{"Se eliminan los archivos de audio indexados de la carpeta actual, incluidos los importados. Se conservan listas, favoritos, letras, portadas y archivos de video."});
+                    ui.label("Esta acción no se puede deshacer.");
+                    ui.horizontal(|ui|{
+                        if ui.button("No borrar").clicked(){purge=0;}
+                        if ui.button("Confirmar borrado").clicked(){
+                            let video=purge==1;purge=0;
+                            if !video{app.mobile_auto_download=false;}
+                            app.backend.mha_purge_library(video);
+                        }
+                    });
+                });
+                if modal.should_close(){purge=0;}
+            }
+            ui.ctx().data_mut(|d|d.insert_temp(purge_id,purge));
+            ui.label(crate::backend::mha_purge_status());''')
+s=change(s,'            ui.label("Descarga audio y video disponible. Usa el icono de video para guardar el videoclip.");','            ui.label("Los videos manuales y la recuperación funcionan independientemente de la descarga automática de 20 s.");')
+p.write_text(s)
+p=root/"src/downloads.rs";s=p.read_text()
+s+=r'''
+#[cfg(target_os="android")]
+pub fn mha_zip_busy()->bool{MHA_ZIP_ACTIVE.load(std::sync::atomic::Ordering::Acquire)||crate::data_dir().join("mha-zip-active").exists()}
+#[cfg(target_os="android")]
+pub fn mha_purge_audio()->anyhow::Result<(usize,usize)>{
+    let _save=MHA_SAVE_ONE.lock().unwrap_or_else(|e|e.into_inner());
+    let root=folder().canonicalize()?;
+    let paths:std::collections::HashSet<PathBuf>=STATE.read().unwrap().index.values().map(|e|e.path.clone()).collect();
+    let mut removed=std::collections::HashSet::new();let mut failed=0;let mut n=0;
+    for p in paths{
+        let ext=p.extension().and_then(|x|x.to_str()).unwrap_or("").to_ascii_lowercase();
+        if !matches!(ext.as_str(),"m4a"|"opus"|"mp3"|"aac"|"flac"|"ogg"|"wav"|"webm"){failed+=1;continue}
+        match p.canonicalize(){
+            Ok(real) if real.starts_with(&root)&&!real.starts_with(root.join(".music-mha"))&&real.is_file()=>{
+                if std::fs::remove_file(&p).is_ok(){removed.insert(p);n+=1;}else{failed+=1;}
+            }
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound&&p.starts_with(&root)=>{removed.insert(p);}
+            _=>{failed+=1;}
+        }
+    }
+    {
+        let mut st=STATE.write().unwrap();
+        st.index.retain(|_,e|!removed.contains(&e.path));
+        let ids:std::collections::HashSet<String>=st.index.keys().cloned().collect();
+        st.gone.retain(|id|ids.contains(id));st.saved.retain(|id|ids.contains(id));st.relink();
+    }
+    LOOKS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+    write_index();mha_backup_mark(&folder());mha_backup_now();
+    Ok((n,failed))
+}
+'''
+p.write_text(s)
+p=root/"src/video.rs";s=p.read_text()
+s+=r'''
+#[cfg(target_os="android")]
+pub fn mha_purge_videos()->anyhow::Result<usize>{
+    let dir=mha_video_dir();
+    if !dir.exists(){return Ok(0)}
+    anyhow::ensure!(!std::fs::symlink_metadata(&dir)?.file_type().is_symlink(),"Carpeta de video no válida");
+    let root=crate::mha_portable::root().canonicalize()?;
+    anyhow::ensure!(dir.canonicalize()?==root.join("videos"),"Carpeta de video no válida");
+    let mut count=0;
+    for e in std::fs::read_dir(&dir)?{
+        let e=e?;let p=e.path();
+        if e.file_type()?.is_file()&&p.extension().is_some_and(|x|x=="mp4"||x=="json"||x=="part"||x=="mha-tmp"){
+            if p.extension().is_some_and(|x|x=="mp4"){count+=1;}
+            std::fs::remove_file(p)?;
+        }
+    }
+    Ok(count)
+}
+'''
+p.write_text(s)
