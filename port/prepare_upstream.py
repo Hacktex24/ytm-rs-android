@@ -2032,67 +2032,14 @@ p=root/"src/ui/pages.rs";s=p.read_text()
 s=change(s,"            ui.add_space(8.0);super::mha_native::mha_layout_settings(ui);","            ui.add_space(8.0);super::mha_native::mha_layout_settings(ui);\n            let video_status=crate::backend::mha_video_status();if !video_status.is_empty(){ui.label(video_status);ui.horizontal_wrapped(|ui|{if ui.button(\"Pausar\").clicked(){app.backend.mha_download_control(\"downloads_pause\");}if ui.button(\"Continuar\").clicked(){app.backend.mha_download_control(\"downloads_resume\");}if ui.button(\"Cancelar\").clicked(){app.backend.mha_download_control(\"downloads_cancel\");}});}\n            ui.label(\"Video offline experimental: abre un videoclip autorizado y selecciona Guardar video offline.\");")
 p.write_text(s)
 
-
-# Music Mha 0.5.1: CarBox safe-area and compact responsive UI.
+# Music Mha 0.5.2: full-width compact CarBox UI.
 p=root/"Cargo.toml";s=p.read_text()
-s=change(s,'\nversion = "0.5.0"\n','\nversion = "0.5.1"\n')
+s=change(s,'\nversion = "0.5.0"\n','\nversion = "0.5.2"\n')
 p.write_text(s)
 p=root/"src/ui/mha_native.rs";s=p.read_text()
-s=change(s,'    let r=ctx.content_rect();let mode=MHA_LAYOUT.load','    let r=ctx.input(|i|i.viewport_rect());let mode=MHA_LAYOUT.load')
-s=change(s,'mha_update_layout(ui.ctx());}\n}', '''mha_update_layout(ui.ctx());}
-    if mha_car() || mode==2 {
-        let before=*MHA_CAR_PREFS.lock().unwrap();
-        let mut v=before;
-        ui.label("Área segura CarBox (porcentaje del ancho)");
-        ui.add(egui::Slider::new(&mut v[0],0.0..=25.0).text("Margen izquierdo"));
-        ui.add(egui::Slider::new(&mut v[1],0.0..=25.0).text("Margen derecho"));
-        ui.add(egui::Slider::new(&mut v[2],0.75..=1.25).step_by(0.05).text("Escala interfaz"));
-        ui.add(egui::Slider::new(&mut v[3],0.65..=1.2).step_by(0.05).text("Escala letras"));
-        let (r,_)=ui.allocate_exact_size(egui::vec2(ui.available_width().min(300.0),32.0),egui::Sense::hover());
-        ui.painter().rect_filled(r,3.0,egui::Color32::DARK_GRAY);
-        let safe=egui::Rect::from_min_max(r.min+egui::vec2(r.width()*v[0]/100.0,2.0),r.max-egui::vec2(r.width()*v[1]/100.0,2.0));
-        ui.painter().rect_filled(safe,2.0,egui::Color32::from_rgb(55,119,104));
-        if ui.button("Restablecer CarBox").clicked(){v=[11.5,0.0,1.0,0.85];}
-        if v!=before {
-            *MHA_CAR_PREFS.lock().unwrap()=v;
-            let _=std::fs::write(crate::data_dir().join("mha-car-display.txt"),format!("{} {} {} {}",v[0],v[1],v[2],v[3]));
-            ui.ctx().request_repaint();
-        }
-    }
-}''')
-s+=r'''
-static MHA_CAR_PREFS:std::sync::LazyLock<std::sync::Mutex<[f32;4]>>=std::sync::LazyLock::new(||{
-    let mut v=[11.5_f32,0.0,1.0,0.85];
-    if let Ok(raw)=std::fs::read_to_string(crate::data_dir().join("mha-car-display.txt")){
-        for (i,x) in raw.split_whitespace().take(4).enumerate(){if let Ok(f)=x.parse::<f32>(){if f.is_finite(){v[i]=f;}}}
-    }
-    v[0]=v[0].clamp(0.0,25.0);v[1]=v[1].clamp(0.0,25.0);v[2]=v[2].clamp(0.75,1.25);v[3]=v[3].clamp(0.65,1.2);
-    std::sync::Mutex::new(v)
-});
-static MHA_PREV_ZOOM:std::sync::Mutex<Option<f32>>=std::sync::Mutex::new(None);
-pub(super) fn mha_car_lyrics_scale()->f32{MHA_CAR_PREFS.lock().unwrap()[3]}
-pub(super) fn mha_safe_input(ctx:&egui::Context,raw:&mut egui::RawInput){
-    let r=raw.screen_rect.unwrap_or_else(||ctx.input(|i|i.viewport_rect()));
-    let mode=MHA_LAYOUT.load(std::sync::atomic::Ordering::Relaxed);
-    let car=mode==2||(mode==0&&r.width()>r.height()*1.18);
-    MHA_CAR.store(car,std::sync::atomic::Ordering::Relaxed);
-    let mut prev=MHA_PREV_ZOOM.lock().unwrap();
-    if !car{
-        if let Some(z)=prev.take(){ctx.set_zoom_factor(z);}
-        return;
-    }
-    let v=*MHA_CAR_PREFS.lock().unwrap();
-    if prev.is_none(){*prev=Some(ctx.zoom_factor());}
-    if (ctx.zoom_factor()-v[2]).abs()>0.01{ctx.set_zoom_factor(v[2]);}
-    let mut insets=raw.safe_area_insets.unwrap_or_default();
-    insets.0.left=insets.0.left.max(r.width()*v[0]/100.0);
-    insets.0.right=insets.0.right.max(r.width()*v[1]/100.0);
-    raw.safe_area_insets=Some(insets);
-}
-'''
+s+='\npub(super) fn mha_car_lyrics_scale()->f32{0.85}\n'
 p.write_text(s)
 p=root/"src/ui/mod.rs";s=p.read_text()
-s=change(s,'    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {\n','    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {\n        #[cfg(target_os="android")]\n        mha_native::mha_safe_input(ctx,raw);\n')
 s=change(s,'return if self.mobile_inline_player() { 0.0 } else if self.np_open && self.current().is_some() { 128.0 } else { 76.0 };','''#[cfg(target_os="android")]
             if mha_native::mha_car(){return if self.current().is_none(){0.0}else if self.np_open{92.0}else{51.0};}
             return if self.mobile_inline_player() { 0.0 } else if self.np_open && self.current().is_some() { 128.0 } else { 76.0 };''')
@@ -2188,4 +2135,236 @@ s=change(s,'let own = karaoke::Own { scale: app.lyric_prefs.text_scale,','''let 
     #[cfg(target_os="android")]
     let scale=if super::mha_native::mha_car(){scale*super::mha_native::mha_car_lyrics_scale()*(rect.height()/210.0).clamp(0.5,1.0)}else{scale};
     let own = karaoke::Own { scale,''')
+p.write_text(s)
+
+
+# Full-width mode, native media keys and streaming ZIP export.
+p=root/"src/ui/pages.rs";s=p.read_text()
+s=change(s,'            ui.add_space(8.0);super::mha_native::mha_layout_settings(ui);','            ui.add_space(8.0);\n            if ui.button("Respaldo ZIP").clicked(){crate::downloads::mha_zip_backup();}\n            ui.label(crate::downloads::mha_zip_status());\n            if ui.button("Cancelar ZIP").clicked(){crate::downloads::mha_zip_cancel();}')
+s=change(s,'fn settings_appearance(app: &mut App, ui: &mut Ui) {','fn settings_appearance(app: &mut App, ui: &mut Ui) {\n    #[cfg(target_os="android")]\n    super::mha_native::mha_layout_settings(ui);')
+s=change(s,'        else if dl.clicked()&&n>0{app.actions.push(Action::DownloadMany(Some(Target::Playlist(id.to_owned())),p.title.clone(),Some(p.tracks.clone())));}','        if dl.clicked()&&n>0{app.actions.push(Action::DownloadMany(Some(Target::Playlist(id.to_owned())),p.title.clone(),Some(p.tracks.clone())));}')
+# Local playlist header must also fit the landscape viewport.
+a=s.index('fn mha_local_collection(');b=s.index('\n#[cfg(target_os="android")]',a);t=s[a:b]
+t=t.replace('let side=(ui.available_width()*0.68).min(225.0);','let car=super::mha_native::mha_car();let side=if car{(ui.available_width()*0.15).clamp(48.0,86.0)}else{(ui.available_width()*0.68).min(225.0)};')
+t=t.replace('ui.vertical_centered(|ui|{','ui.with_layout(if car{egui::Layout::left_to_right(egui::Align::Center)}else{egui::Layout::top_down(egui::Align::Center)},|ui|{',1)
+t=t.replace('        ui.label(RichText::new(&p.title).font(theme::bold(25.0)));\n        ui.label(RichText::new(format!("{n} canciones · {done} descargadas")).color(theme::text_dim()));','        ui.vertical(|ui|{ui.label(RichText::new(&p.title).font(theme::bold(if car{18.0}else{25.0})));ui.label(RichText::new(format!("{n} canciones · {done} descargadas")).color(theme::text_dim()));});')
+s=s[:a]+t+s[b:]
+p.write_text(s)
+p=root/"src/ui/actions.rs";s=p.read_text()
+s=change(s,'            Action::DownloadMany(target, title, tracks) => {','''            Action::DownloadMany(target, title, tracks) => {
+                #[cfg(target_os="android")]
+                if matches!(&target,Some(Target::Playlist(id)) if !id.starts_with("mha:album:")&&!id.starts_with("mha:artist:")) && !super::mha_native::mha_zip_bypass(){
+                    super::mha_native::mha_zip_choice(target,title,tracks);return;
+                }''')
+p.write_text(s)
+p=root/"src/ui/mod.rs";s=p.read_text()
+s=change(s,'        mha_local::dialog(self,&ctx);','        mha_local::dialog(self,&ctx);\n        #[cfg(target_os="android")]\n        mha_native::mha_zip_dialog(self,&ctx);')
+p.write_text(s)
+p=root/"src/ui/mha_native.rs";s=p.read_text()
+s+=r'''
+type MhaZipChoice=(Option<crate::model::Target>,String,Option<Vec<crate::model::Track>>);
+static MHA_ZIP_CHOICE:std::sync::Mutex<Option<MhaZipChoice>>=std::sync::Mutex::new(None);
+static MHA_ZIP_BYPASS:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+pub(super) fn mha_zip_bypass()->bool{MHA_ZIP_BYPASS.load(std::sync::atomic::Ordering::Relaxed)}
+pub(super) fn mha_zip_choice(t:Option<crate::model::Target>,name:String,tracks:Option<Vec<crate::model::Track>>){*MHA_ZIP_CHOICE.lock().unwrap()=Some((t,name,tracks));}
+pub(super) fn mha_zip_dialog(app:&mut App,ctx:&egui::Context){
+    if MHA_ZIP_CHOICE.lock().unwrap().is_none(){return}
+    let mut pick=0;
+    let modal=egui::Modal::new(egui::Id::new("mha-zip-choice")).show(ctx,|ui|{
+        ui.set_min_width(220.0);ui.heading("Descargar lista");
+        if ui.button("Normal").clicked(){pick=1;}
+        if ui.button("ZIP").clicked(){pick=2;}
+    });
+    if pick==0{if modal.should_close(){MHA_ZIP_CHOICE.lock().unwrap().take();}return}
+    let Some((target,title,tracks))=MHA_ZIP_CHOICE.lock().unwrap().take()else{return};
+    if pick==2 {
+        if let Some(crate::model::Target::Playlist(id))=&target{
+            if !crate::downloads::mha_zip_begin(id.clone(),title.clone()){app.toast("Ya hay un respaldo ZIP en proceso.".to_owned());return;}
+            if let Some(ts)=tracks.as_ref(){
+                if crate::downloads::all_listed(ts){crate::downloads::mha_zip_resolved(id,ts.clone());return;}
+                if id.starts_with("mha:"){crate::downloads::mha_zip_resolved(id,ts.clone());}
+            }
+            app.toast("Preparando canciones para el ZIP.".to_owned());
+        }
+    }
+    MHA_ZIP_BYPASS.store(true,std::sync::atomic::Ordering::Relaxed);
+    app.apply(Action::DownloadMany(target,title,tracks));
+    MHA_ZIP_BYPASS.store(false,std::sync::atomic::Ordering::Relaxed);
+}
+'''
+# Transport commands also work when Android forwards physical key events to the activity.
+s=change(s,'                "prev"=>app.prev(),"next"=>app.next(),','                "prev"=>app.prev(),"next"=>app.next(),\n                "toggle"=>app.toggle(),')
+p.write_text(s)
+p=root/"src/backend.rs";s=p.read_text()
+s=change(s,'            if let Err(e)=crate::mha_library::register(id,&title,mha_original,Vec::new())','            crate::downloads::mha_zip_resolved(id,mha_original.clone());\n            if let Err(e)=crate::mha_library::register(id,&title,mha_original,Vec::new())')
+p.write_text(s)
+p=root/"src/downloads.rs";s=p.read_text()
+s+=r'''
+#[cfg(target_os="android")]
+static MHA_ZIP_WAIT:Mutex<Option<(String,String)>>=Mutex::new(None);
+#[cfg(target_os="android")]
+static MHA_ZIP_ACTIVE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os="android")]
+fn mha_zip_write_status(v:&str){let _=std::fs::write(crate::data_dir().join("mha-zip-status.txt"),v);}
+#[cfg(target_os="android")]
+pub fn mha_zip_status()->String{std::fs::read_to_string(crate::data_dir().join("mha-zip-status.txt")).unwrap_or_default()}
+#[cfg(target_os="android")]
+fn mha_zip_acquire()->bool{
+    let base=crate::data_dir();
+    if base.join("mha-zip-active").exists()||MHA_ZIP_ACTIVE.swap(true,std::sync::atomic::Ordering::AcqRel){return false}
+    let _=std::fs::remove_file(base.join("mha-zip-cancel"));true
+}
+#[cfg(target_os="android")]
+pub fn mha_zip_cancel(){
+    let base=crate::data_dir();let _=std::fs::write(base.join("mha-zip-cancel"),b"1");
+    if MHA_ZIP_WAIT.lock().unwrap().take().is_some(){MHA_ZIP_ACTIVE.store(false,std::sync::atomic::Ordering::Release);mha_zip_write_status("ZIP cancelado");}
+}
+#[cfg(target_os="android")]
+pub fn mha_zip_begin(id:String,title:String)->bool{
+    if !mha_zip_acquire(){return false}
+    *MHA_ZIP_WAIT.lock().unwrap()=Some((id,title));mha_zip_write_status("Preparando lista para ZIP…");true
+}
+#[cfg(target_os="android")]
+fn mha_zip_finish_error(msg:&str){mha_zip_write_status(msg);MHA_ZIP_ACTIVE.store(false,std::sync::atomic::Ordering::Release);}
+#[cfg(target_os="android")]
+fn mha_zip_manifest(title:String,items:Vec<serde_json::Value>,tree:Option<std::path::PathBuf>){
+    let base=crate::data_dir();
+    let v=serde_json::json!({"title":title,"items":items,"tree":tree});
+    if std::fs::write(base.join("mha-zip-request.tmp"),v.to_string()).and_then(|_|std::fs::rename(base.join("mha-zip-request.tmp"),base.join("mha-zip-request.json"))).is_err(){
+        mha_zip_finish_error("No se pudo preparar ZIP");return
+    }
+    // Native picker owns the request until it is finished or cancelled.
+    let _=std::fs::write(base.join("mha-zip-active"),b"1");
+    MHA_ZIP_ACTIVE.store(false,std::sync::atomic::Ordering::Release);
+    mha_zip_write_status("Selecciona dónde guardar el ZIP.");
+}
+#[cfg(target_os="android")]
+fn mha_zip_entry(path:&std::path::Path,name:String)->serde_json::Value{serde_json::json!({"path":path,"name":name})}
+#[cfg(target_os="android")]
+pub fn mha_zip_resolved(id:&str,tracks:Vec<crate::model::Track>){
+    let title={let mut w=MHA_ZIP_WAIT.lock().unwrap();if !w.as_ref().is_some_and(|x|x.0==id){return}w.take().unwrap().1};
+    std::thread::spawn(move||{
+        if tracks.is_empty(){mha_zip_finish_error("La lista está vacía.");return}
+        let began=std::time::Instant::now();
+        loop{
+            if crate::data_dir().join("mha-zip-cancel").exists(){mha_zip_finish_error("ZIP cancelado");return}
+            let mut entries=Vec::new();
+            for (i,t) in tracks.iter().enumerate(){
+                if let Some(p)=file_for(t).filter(|p|p.is_file()){
+                    let name=p.file_name().unwrap_or_default().to_string_lossy();
+                    entries.push(mha_zip_entry(&p,format!("{:05}-{}",i+1,name)));
+                }
+            }
+            if entries.len()==tracks.len(){mha_zip_manifest(title,entries,None);return}
+            mha_zip_write_status(&format!("ZIP: {}/{} canciones disponibles",entries.len(),tracks.len()));
+            if began.elapsed()>std::time::Duration::from_secs(86400){mha_zip_finish_error("ZIP incompleto: faltan canciones. Reintenta las descargas.");return}
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
+    });
+}
+#[cfg(target_os="android")]
+pub fn mha_zip_backup(){
+    if !mha_zip_acquire(){mha_zip_write_status("Ya hay un ZIP en proceso.");return}
+    std::thread::spawn(||{
+        if scanning()||crate::mha_portable::busy(){mha_zip_finish_error("Espera a que termine la recuperación de biblioteca.");return}
+        mha_backup_now();
+        let root=folder();let mut entries=Vec::new();let mut seen=std::collections::HashSet::new();
+        for t in all(){
+            if let Some(p)=file_for(&t).filter(|p|p.is_file()){
+                if let Ok(rel)=p.strip_prefix(&root){if seen.insert(p.clone()){entries.push(mha_zip_entry(&p,rel.to_string_lossy().into_owned()));}}
+            }
+        }
+        let meta=root.join(".music-mha-library.json");
+        if meta.is_file(){entries.push(mha_zip_entry(&meta,".music-mha-library.json".to_owned()));}
+        let portable=crate::mha_portable::root();
+        if entries.is_empty()&&!portable.is_dir(){mha_zip_finish_error("No hay descargas para respaldar.");return}
+        mha_zip_manifest("Music Mha - Respaldo".to_owned(),entries,Some(portable));
+    });
+}
+'''
+p.write_text(s)
+p=root/"mha-native/MhaActivity.java";s=p.read_text()
+s=change(s,'        super.onActivityResult(req,code,data);','''        super.onActivityResult(req,code,data);
+        if(req==749){mhaZipResult(code,data);return;}''')
+s=change(s,'        if(file("mha-pick-folder").delete())pick();','''        if(file("mha-pick-folder").delete())pick();
+        mhaZipPoll();''')
+a=s.rfind('\n}')
+s=s[:a]+r'''
+    private JSONObject mhaZipJob;
+    private boolean mhaZipRunning=false;
+    private void mhaZipStatus(String message){try{MhaMediaService.atomic(file("mha-zip-status.txt"),message);}catch(Exception ignored){}}
+    private void mhaZipDone(String message){
+        mhaZipStatus(message);file("mha-zip-active").delete();file("mha-zip-request.json").delete();file("mha-zip-cancel").delete();
+        mhaZipRunning=false;mhaZipJob=null;
+    }
+    private void mhaZipPoll(){
+        if(mhaZipRunning||mhaZipJob!=null||!file("mha-zip-request.json").isFile())return;
+        if(file("mha-zip-cancel").exists()){mhaZipDone("ZIP cancelado");return;}
+        mhaZipJob=MhaMediaService.read(file("mha-zip-request.json"));
+        if(mhaZipJob==null){mhaZipDone("Solicitud ZIP inválida");return;}
+        file("mha-zip-request.json").delete();
+        String name=mhaZipJob.optString("title","Music Mha").replaceAll("[^\\p{L}\\p{N} ._-]","_");
+        try{startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,name+".zip"),749);}
+        catch(Exception e){mhaZipDone("No se pudo abrir el explorador.");}
+    }
+    private void mhaZipCheck()throws IOException{if(file("mha-zip-cancel").exists())throw new IOException("Cancelado");}
+    private void mhaZipFile(java.util.zip.ZipOutputStream zip,File src,String entry,byte[] buf,java.util.Set<String> names)throws Exception{
+        mhaZipCheck();
+        if(!src.isFile())throw new IOException("Archivo no disponible: "+src.getName());
+        entry=entry.replace('\\','/');
+        if(entry.startsWith("/")||entry.contains("../")||!names.add(entry))throw new IOException("Ruta ZIP no válida o duplicada");
+        zip.putNextEntry(new java.util.zip.ZipEntry(entry));
+        try(InputStream in=new BufferedInputStream(new FileInputStream(src),buf.length)){
+            int n;while((n=in.read(buf))!=-1){mhaZipCheck();zip.write(buf,0,n);}
+        }
+        zip.closeEntry();
+    }
+    private void mhaZipTree(java.util.zip.ZipOutputStream zip,File root,File dir,String prefix,byte[] buf,java.util.Set<String> names)throws Exception{
+        mhaZipCheck();File[] fs=dir.listFiles();if(fs==null)return;
+        for(File f:fs){
+            if(!f.getCanonicalPath().startsWith(root.getCanonicalPath()+File.separator)||java.nio.file.Files.isSymbolicLink(f.toPath()))continue;
+            String name=prefix+"/"+f.getName();
+            if(f.isDirectory())mhaZipTree(zip,root,f,name,buf,names);
+            else if(f.isFile()&&!name.endsWith(".tmp")&&!name.endsWith("-shm")&&!name.endsWith("-wal"))mhaZipFile(zip,f,name,buf,names);
+        }
+    }
+    private void mhaZipResult(int code,Intent data){
+        if(code!=RESULT_OK||data==null||data.getData()==null||mhaZipJob==null){mhaZipDone("ZIP cancelado");return;}
+        final Uri uri=data.getData();final JSONObject job=mhaZipJob;mhaZipRunning=true;
+        new Thread(()->{
+            String error=null;
+            try(OutputStream raw=getContentResolver().openOutputStream(uri,"w")){
+                if(raw==null)throw new IOException("Destino inaccesible");
+                try(java.util.zip.ZipOutputStream zip=new java.util.zip.ZipOutputStream(new BufferedOutputStream(raw,1024*1024))){
+                    zip.setLevel(java.util.zip.Deflater.NO_COMPRESSION);
+                    byte[] buffer=new byte[1024*1024];java.util.Set<String> names=new java.util.HashSet<>();
+                    org.json.JSONArray items=job.optJSONArray("items");
+                    if(items!=null)for(int i=0;i<items.length();i++){
+                        JSONObject item=items.getJSONObject(i);
+                        mhaZipStatus("Escribiendo ZIP: "+(i+1)+"/"+items.length());
+                        mhaZipFile(zip,new File(item.getString("path")),item.getString("name"),buffer,names);
+                    }
+                    String tree=job.optString("tree","");
+                    if(!tree.isEmpty()&&!tree.equals("null")){File root=new File(tree);if(root.isDirectory())mhaZipTree(zip,root,root,".music-mha",buffer,names);}
+                    if(names.isEmpty())throw new IOException("No hay archivos");
+                    mhaZipCheck();zip.finish();
+                }
+            }catch(Exception e){error=e.getMessage()==null?"Error de escritura":e.getMessage();try{DocumentsContract.deleteDocument(getContentResolver(),uri);}catch(Exception ignored){}}
+            final String result=error==null?"ZIP guardado correctamente":"ZIP no completado: "+error;
+            handler.post(()->{mhaZipDone(result);android.widget.Toast.makeText(this,result,android.widget.Toast.LENGTH_LONG).show();});
+        },"mha-zip-export").start();
+    }
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent e){
+        String cmd=null;
+        switch(e.getKeyCode()){
+            case android.view.KeyEvent.KEYCODE_MEDIA_NEXT:cmd="next";break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS:cmd="prev";break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_PLAY:cmd="play";break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_PAUSE:cmd="pause";break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:cmd="toggle";break;
+        }
+        if(cmd!=null){if(e.getAction()==android.view.KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){MhaMediaService.diag(this,"physical_media_key "+cmd);MhaMediaService.sendCommand(this,cmd);}return true;}
+        return super.dispatchKeyEvent(e);
+    }
+'''+s[a:]
 p.write_text(s)
