@@ -3282,7 +3282,7 @@ p.write_text(s)
 p=root/"src/ui/shell.rs";s=p.read_text()
 s=change(s,'fn mobile_progress_wave(app:&App,ui:&Ui,line:Rect,ratio:f32,animated:bool){','pub(super) fn mobile_progress_wave(app:&App,ui:&Ui,line:Rect,ratio:f32,animated:bool){')
 s=change(s,'    let h=if super::mha_native::mha_car(){36.0}else{46.0};','    let car=super::mha_native::mha_car();\n    if car{ui.add_space(8.0);}\n    let h=if car{52.0}else{46.0};')
-s=change(s,'egui::TextEdit::singleline(&mut app.search_text).hint_text(crate::tr!("nav-search-music")).desired_width(editrect.width())','egui::TextEdit::singleline(&mut app.search_text).hint_text(crate::tr!("nav-search-music")).desired_width(editrect.width()).font(egui::TextStyle::Body).min_size(editrect.size())')
+s=change(s,'let edit=ui.put(editrect,egui::TextEdit::singleline(&mut app.search_text).hint_text(if local{"Busca en tu biblioteca"}else{crate::tr!("nav-search-music")}).desired_width(editrect.width()));','let edit=ui.put(editrect,egui::TextEdit::singleline(&mut app.search_text).hint_text(if local{"Busca en tu biblioteca"}else{crate::tr!("nav-search-music")}).desired_width(editrect.width()).font(egui::TextStyle::Body).min_size(editrect.size()));')
 # Preserve collection artwork on cards, but never use it to render a song.
 s=change(s,'if let Some(t)=&track {widgets::paint_cover(ui,art,&t.thumbs,6.0,1.0);}','if let Some(t)=&track {widgets::paint_cover(ui,art,&crate::mha_art::mha_song_thumbs(t),6.0,1.0);}')
 p.write_text(s)
