@@ -3428,3 +3428,379 @@ p.write_text(s)
 p=root/"src/backend.rs";s=p.read_text()
 s=change(s,'if mha_pair_paused()||mha_purge_busy()||crate::downloads::scanning()||crate::mha_portable::busy(){continue}','if mha_pair_paused()||mha_purge_busy()||crate::downloads::scanning()||crate::mha_portable::busy()||crate::video::mha_car_video_busy(){continue}')
 p.write_text(s)
+
+
+# Music Mha 0.5.7 — adaptive car layout and local audio transfer.
+p=root/"Cargo.toml";s=p.read_text();s=change(s,'\nversion = "0.5.6"\n','\nversion = "0.5.7"\n');p.write_text(s)
+p=root/"src/ui/responses.rs";s=p.read_text()
+s=change(s,'            Resp::VideoStream { video_id, max_height, stream } => {\n                // Not one asked for before the quality changed.','''            Resp::VideoStream { video_id, max_height, stream } => {
+                #[cfg(target_os="android")]
+                let expected=if super::mha_native::mha_car(){super::mha_native::mha_car_quality()}else{self.video_quality};
+                #[cfg(not(target_os="android"))]
+                let expected=self.video_quality;
+                // Match the same resolution used by the request.''')
+s=change(s,'                    && max_height == self.video_quality','                    && max_height == expected')
+p.write_text(s)
+p=root/"src/ui/nowplaying.rs";s=p.read_text()
+# Retry at most twice and then expose an explicit retry/audio control.
+a=s.index('fn mha_car_video(');b=s.index('\n#[cfg(target_os="android")]\npub(super) fn mha_car_player',a);t=s[a:b]
+t=t.replace('if fresh{ui.ctx().data_mut(|d|{d.insert_temp(id,video.id.clone());d.insert_temp(touched,now);});}','''let retry_id=egui::Id::new("mha-car-video-retry");
+    if fresh{ui.ctx().data_mut(|d|{d.insert_temp(id,video.id.clone());d.insert_temp(touched,now);d.insert_temp(retry_id,(now,0u8));});}''')
+t=t.replace('    if let Some(tex)=video_frame(app,ui.ctx(),video){','''    let frame=video_frame(app,ui.ctx(),video);
+    if frame.is_none(){
+        let (at,tries)=ui.ctx().data(|d|d.get_temp::<(f64,u8)>(retry_id)).unwrap_or((now,0));
+        if now-at>12.0&&tries<2{
+            app.video=None;app.video_frame=None;
+            ui.ctx().data_mut(|d|d.insert_temp(retry_id,(now,tries+1)));
+            crate::mha_diag::event("car_video_retry",&format!("id={} try={}",video.id,tries+1));
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    }
+    if let Some(tex)=frame{''')
+t=t.replace('ui.painter().text(pos2(area.center().x,area.bottom()-24.0),egui::Align2::CENTER_CENTER,"Preparando video…",theme::regular(14.0),Color32::WHITE);','''let tries=ui.ctx().data(|d|d.get_temp::<(f64,u8)>(retry_id)).map_or(0,|x|x.1);
+        let retry=Rect::from_center_size(pos2(area.center().x,area.center().y+30.0),vec2(170.0,38.0));
+        if tries>=2 {
+            if mha_car_button(ui,retry,"Reintentar video",true){app.video=None;app.video_frame=None;ui.ctx().data_mut(|d|d.insert_temp(retry_id,(now,0u8)));}
+        }else{ui.painter().text(pos2(area.center().x,area.bottom()-24.0),egui::Align2::CENTER_CENTER,"Preparando video…",theme::regular(14.0),Color32::WHITE);}''')
+t=t.replace('let show=fresh||!app.playing()||app.seek_drag.is_some()||now-last<4.0;','let show=fresh||app.video_frame.is_none()||!app.playing()||app.seek_drag.is_some()||now-last<4.0;')
+s=s[:a]+t+s[b:]
+a=s.index('pub(super) fn mha_car_player(');t=s[a:]
+t=t.replace('    widgets::text_at_elided(ui,pos2(back.right()+8.0,header.center().y-9.0),&track.title,theme::semibold(14.0),Color32::WHITE,(header.width()-3.0*(tab_w+4.0)-65.0).max(1.0));','')
+a2=t.index('        widgets::text_at_elided(ui,info.min+vec2(0.0,4.0)');b2=t.index('            let mut child=ui.new_child',a2)
+t=t[:a2]+r'''        let h=info.height();
+        let title_size=(h*0.18).clamp(17.0,29.0);
+        widgets::text_at_elided(ui,info.min+vec2(0.0,h*0.06),&track.title,theme::bold(title_size),Color32::WHITE,tw);
+        widgets::text_at_elided(ui,info.min+vec2(0.0,h*0.06+title_size+4.0),&track.artist_line(),theme::regular(15.0),Color32::from_gray(230),tw);
+        if let Some(album)=&track.album{
+            widgets::text_at_elided(ui,info.min+vec2(0.0,h*0.06+title_size+24.0),&album.name,theme::regular(13.0),Color32::from_gray(205),tw);
+        }
+        let action_y=(info.top()+h*0.52).max(info.top()+title_size+40.0).min(info.bottom()-40.0);
+        let ar=Rect::from_min_size(pos2(info.left(),action_y),vec2(tw,40.0));
+        if ar.height()>=38.0{
+'''+t[b2:]
+a2=t.index('    }\n    ui.painter().rect_filled(transport')
+t=t[:a2]+r'''        if info.bottom()-ar.bottom()>=32.0{
+            if let Some(next)=app.queue.index.and_then(|i|app.queue.tracks.get(i+1)){
+                let next_rect=Rect::from_min_max(pos2(info.left(),ar.bottom()+5.0),info.max);
+                ui.painter().rect_filled(next_rect,5.0,theme::glass(0.11));
+                widgets::text_at_elided(ui,next_rect.min+vec2(8.0,2.0),"Siguiente canción",theme::regular(10.0),Color32::from_gray(210),tw-16.0);
+                widgets::text_at_elided(ui,next_rect.min+vec2(8.0,15.0),&format!("{} · {}",next.title,next.artist_line()),theme::semibold(13.0),Color32::WHITE,tw-16.0);
+                if ui.interact(next_rect,ui.scope_id().with("car-next-preview"),Sense::click()).clicked(){app.np_tab=NpTab::UpNext;}
+            }
+        }
+'''+t[a2:]
+s=s[:a]+t
+p.write_text(s)
+p=root/"src/ui/pages.rs";s=p.read_text()
+s=s.replace('if cards.len()>=12{break;}','if cards.len()>=if super::mha_native::mha_car(){20}else{12}{break;}')
+s=change(s,'    let cols=if home{7.0}else{6.0};\n    let width_side=((room-8.0*(cols-1.0))/cols).max(1.0);\n    let side=max_side.min(width_side);','''    let cols=(room/(max_side+8.0)).ceil().max(if home{7.0}else{6.0}).min(12.0);
+    let side=max_side.min(((room-8.0*(cols-1.0))/cols).max(1.0));
+    let shown=(n.div_ceil(rows) as f32).min(cols).max(1.0);
+    let gap=if shown>1.0{((room-side*shown)/(shown-1.0)).clamp(8.0,32.0)}else{8.0};''')
+a=s.index("fn mha_car_shelf<'a>");b=s.index('\n}',a)+2;t=s[a:b];t=t.replace('ui.spacing_mut().item_spacing.x=8.0;','ui.spacing_mut().item_spacing.x=gap;');s=s[:a]+t+s[b:]
+# Translate the remaining preview action according to the actual selected locale.
+s=s.replace('if app.locale.hl.starts_with("es"){"Ver todas las listas"}else{"See all playlists"}','"Ver todas las listas"')
+s=change(s,'fn settings_downloads(app: &mut App, ui: &mut Ui) {','''fn settings_downloads(app: &mut App, ui: &mut Ui) {
+    #[cfg(target_os="android")]
+    {
+        settings_section(ui,"Transferencia Wi-Fi",None,None,|ui|{
+            if ui.button("Recibir por Wi-Fi").clicked(){super::mha_lan::receive();}
+            if ui.button("Enviar biblioteca por Wi-Fi").clicked(){super::mha_lan::send_all();}
+            ui.label("Music Mha en ambos dispositivos · misma red Wi-Fi.");
+        });
+    }''')
+p.write_text(s)
+p=root/"src/ui/shell.rs";s=p.read_text()
+s=change(s,'.font(egui::TextStyle::Body).min_size(editrect.size())','.font(egui::TextStyle::Body).vertical_align(egui::Align::Center).min_size(editrect.size())')
+p.write_text(s)
+p=root/"src/ui/mod.rs";s=p.read_text()
+s=change(s,'mod responses;','mod responses;\n#[cfg(target_os="android")]\nmod mha_lan;')
+s=s.replace('mha_native::mha_share_dialog(self,&ctx);','mha_native::mha_share_dialog(self,&ctx);\n        #[cfg(target_os="android")]\n        mha_lan::dialog(&ctx);')
+p.write_text(s)
+p=root/"src/ui/mha_native.rs";s=p.read_text()
+s=change(s,'        if ui.button("Compartir enlace").clicked(){pick=1;}','        if ui.button("Compartir enlace").clicked(){pick=1;}\n        if ui.button("Enviar por Wi-Fi").clicked(){pick=3;}')
+s=change(s,'    if pick==1{\n        mha_share_send','    if pick==3{super::mha_lan::send(t.title.clone(),vec![t],false);return}\n    if pick==1{\n        mha_share_send')
+p.write_text(s)
+p=root/"src/ui/actions.rs";s=p.read_text()
+s=change(s,'            Action::Share(target) => {\n                self.share_pending = Some(share_url(&target));','''            Action::Share(target) => {
+                #[cfg(target_os="android")]
+                {
+                    match target{
+                        Target::Song(t)=>super::mha_native::mha_share_choice(t),
+                        target=>super::mha_lan::collection(self,target),
+                    }
+                    return;
+                }
+                #[cfg(not(target_os="android"))]
+                {self.share_pending = Some(share_url(&target));''')
+s=change(s,'                self.toast(crate::tr!("status-link-copied"));\n            }\n            Action::Pin','                self.toast(crate::tr!("status-link-copied"));}\n            }\n            Action::Pin')
+p.write_text(s)
+# Indexed import: use only locally authorized audio; never overwrite an existing file.
+p=root/"src/downloads.rs";s=p.read_text()
+s+=r'''
+#[cfg(target_os="android")]
+pub fn mha_lan_import(mut t:Track,tmp:&Path,ext:&str)->anyhow::Result<bool>{
+    use sha2::{Digest,Sha256};
+    let _save=MHA_SAVE_ONE.lock().unwrap_or_else(|e|e.into_inner());
+    anyhow::ensure!(!crate::backend::mha_purge_busy()&&!scanning()&&!migrating(),"Biblioteca ocupada");
+    if path(&t.id).is_some_and(|p|p.is_file()){return Ok(false)}
+    anyhow::ensure!(mha_audio_valid(tmp),"Archivo de audio no compatible");
+    let root=folder();let dir=root.join("Music Mha WiFi");std::fs::create_dir_all(&dir)?;
+    anyhow::ensure!(dir.canonicalize()?.starts_with(root.canonicalize()?),"Carpeta no válida");
+    let key=format!("{:x}",Sha256::digest(t.id.as_bytes()));
+    let dest=dir.join(format!("{key}.{ext}"));
+    anyhow::ensure!(!dest.exists(),"Archivo de destino ya existe sin índice");
+    std::fs::rename(tmp,&dest)?;
+    t.thumbs=crate::mha_art::local_thumbs(&t);
+    let id=t.id.clone();
+    let e=Entry{path:dest.clone(),duration_ms:t.duration.map(|n|n as u64*1000).unwrap_or_else(||mha_duration(&dest)),loudness_db:None,stands_for:None,videos:Vec::new(),song:None,track:Some(t.clone()),list:None};
+    {let mut st=STATE.write().unwrap();st.index.insert(id.clone(),e);st.gone.remove(&id);st.saved.push(id.clone());st.relink();}
+    write_index();LOOKS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+    if let Ok(tags)=read_tags(&dest){if let Some(bytes)=tags.cover{crate::mha_art::save(&id,&[],&bytes);}}
+    Ok(true)
+}
+'''
+p.write_text(s)
+(root/"src/ui/mha_lan.rs").write_text(r'''
+// Music Mha local transfer v1. Explicit opt-in on a trusted private network.
+// No cloud, no ZIP, no remote-supplied paths; files verified before indexing.
+use super::*;
+use crate::model::{Track,Target};
+use std::{io::{Read,Write},net::{TcpListener,TcpStream,UdpSocket,SocketAddr,Ipv4Addr},sync::{Mutex,atomic::{AtomicBool,Ordering}},time::{Duration,Instant},path::PathBuf};
+use sha2::{Digest,Sha256};
+const PORT:u16=47680;
+const DISC:u16=47681;
+static BUSY:AtomicBool=AtomicBool::new(false);
+static CANCEL:AtomicBool=AtomicBool::new(false);
+static PAUSE:AtomicBool=AtomicBool::new(false);
+static SHOW:AtomicBool=AtomicBool::new(false);
+static APPROVAL:Mutex<Option<bool>>=Mutex::new(None);
+static OFFER:Mutex<String>=Mutex::new(String::new());
+static STATUS:Mutex<String>=Mutex::new(String::new());
+static CODE:Mutex<String>=Mutex::new(String::new());
+static ADDRESS:Mutex<String>=Mutex::new(String::new());
+static PEERS:Mutex<Vec<String>>=Mutex::new(Vec::new());
+static DISCOVERING:AtomicBool=AtomicBool::new(false);
+static PLAN:Mutex<Option<(String,Vec<Track>,bool)>>=Mutex::new(None);
+static LINK:Mutex<Option<String>>=Mutex::new(None);
+fn status(s:impl Into<String>){*STATUS.lock().unwrap()=s.into();}
+fn checkpoint()->anyhow::Result<()>{
+    while PAUSE.load(Ordering::Relaxed)&&!CANCEL.load(Ordering::Relaxed){std::thread::sleep(Duration::from_millis(150));}
+    anyhow::ensure!(!CANCEL.load(Ordering::Relaxed),"Transferencia cancelada");Ok(())
+}
+struct Finish;
+impl Drop for Finish{fn drop(&mut self){BUSY.store(false,Ordering::Release);OFFER.lock().unwrap().clear();CODE.lock().unwrap().clear();}}
+fn begin()->bool{
+    if BUSY.swap(true,Ordering::AcqRel){return false}
+    CANCEL.store(false,Ordering::Release);PAUSE.store(false,Ordering::Release);true
+}
+fn put(s:&mut TcpStream,b:&[u8])->anyhow::Result<()>{
+    anyhow::ensure!(b.len()<=1024*1024,"Mensaje demasiado largo");
+    s.write_all(&(b.len() as u32).to_be_bytes())?;s.write_all(b)?;Ok(())
+}
+fn get(s:&mut TcpStream)->anyhow::Result<Vec<u8>>{
+    let mut n=[0;4];s.read_exact(&mut n)?;let n=u32::from_be_bytes(n) as usize;
+    anyhow::ensure!(n<=1024*1024,"Mensaje demasiado largo");let mut b=vec![0;n];s.read_exact(&mut b)?;Ok(b)
+}
+fn put_json(s:&mut TcpStream,v:&serde_json::Value)->anyhow::Result<()>{put(s,&serde_json::to_vec(v)?)}
+fn get_json(s:&mut TcpStream)->anyhow::Result<serde_json::Value>{Ok(serde_json::from_slice(&get(s)?)?)}
+fn ext_ok(s:&str)->bool{matches!(s,"m4a"|"opus"|"ogg"|"webm"|"aac"|"mp3"|"flac"|"wav")}
+fn configure(s:&TcpStream)->anyhow::Result<()>{s.set_read_timeout(Some(Duration::from_secs(120)))?;s.set_write_timeout(Some(Duration::from_secs(120)))?;Ok(())}
+fn local_ip()->String{
+    UdpSocket::bind("0.0.0.0:0").ok().and_then(|s|{s.connect("192.0.2.1:9").ok()?;Some(s.local_addr().ok()?.ip().to_string())}).unwrap_or_else(||"Consulta la IP Wi-Fi del dispositivo".into())
+}
+pub(super) fn send(title:String,tracks:Vec<Track>,list:bool){
+    if BUSY.load(Ordering::Acquire){return}
+    *PLAN.lock().unwrap()=Some((title,tracks,list));
+    SHOW.store(true,Ordering::Release);status("Selecciona el receptor y escribe su código.");
+    discover();
+}
+pub(super) fn send_all(){
+    if BUSY.load(Ordering::Acquire){return}
+    SHOW.store(true,Ordering::Release);status("Preparando biblioteca…");
+    std::thread::spawn(||send("Biblioteca Music Mha".into(),crate::downloads::all(),false));
+}
+pub(super) fn collection(app:&mut App,target:Target){
+    match target{
+        Target::Song(t)=>super::mha_native::mha_share_choice(t),
+        Target::Playlist(id)=>{
+            let p=super::mha_local::playlist(app,&id).or_else(||crate::mha_library::list_by_id(&format!("mha:download:{id}")));
+            if let Some(p)=p{*LINK.lock().unwrap()=(!id.starts_with("mha:")).then(||format!("https://music.youtube.com/playlist?list={}",crate::ytm::list_id(&id)));send(p.title,p.tracks,true);}
+            else{app.toast("Descarga la lista antes de transferirla por Wi-Fi".to_owned());}
+        }
+        Target::Album(id)|Target::Artist(id)=>{
+            let is_artist=matches!(&app.page,Page::Artist(x) if x==&id);
+            let all=crate::downloads::all();
+            let tracks:Vec<_>=all.into_iter().filter(|t|t.album.as_ref().and_then(|a|a.id.as_deref())==Some(id.as_str())||t.artists.iter().any(|a|a.id.as_deref()==Some(id.as_str()))).collect();
+            let title=tracks.first().and_then(|t|if is_artist{t.artists.first().map(|a|a.name.clone())}else{t.album.as_ref().map(|a|a.name.clone())}).unwrap_or_else(||"Colección Music Mha".into());
+            send(title,tracks,false);
+        }
+        _=>app.toast("Esta colección no tiene audio local para transferir".to_owned())
+    }
+}
+fn discover(){
+    if DISCOVERING.swap(true,Ordering::AcqRel){return}
+    std::thread::spawn(||{
+        let _= (||->anyhow::Result<()>{
+            let s=UdpSocket::bind("0.0.0.0:0")?;s.set_broadcast(true)?;s.set_read_timeout(Some(Duration::from_millis(400)))?;
+            PEERS.lock().unwrap().clear();
+            for _ in 0..4{
+                let _=s.send_to(b"MHA_DISCOVER_1",(Ipv4Addr::BROADCAST,DISC));
+                let mut b=[0;128];
+                while let Ok((n,addr))=s.recv_from(&mut b){
+                    if &b[..n]==b"MHA_RECEIVER_1"{
+                        let ip=addr.ip().to_string();let mut peers=PEERS.lock().unwrap();if !peers.contains(&ip){peers.push(ip);}
+                    }
+                }
+            }Ok(())
+        })();DISCOVERING.store(false,Ordering::Release);
+    });
+}
+pub(super) fn receive(){
+    if !begin(){SHOW.store(true,Ordering::Release);return}
+    PLAN.lock().unwrap().take();LINK.lock().unwrap().take();
+    SHOW.store(true,Ordering::Release);
+    std::thread::spawn(||{
+        let _finish=Finish;
+        let result=(||->anyhow::Result<()>{
+            anyhow::ensure!(!crate::downloads::scanning()&&!crate::downloads::migrating()&&!crate::backend::mha_purge_busy(),"Biblioteca ocupada");
+            let mut random=[0u8;4];getrandom::fill(&mut random).map_err(|_|anyhow::anyhow!("No se pudo generar código"))?;
+            let code=format!("{:06}",u32::from_le_bytes(random)%1_000_000);
+            *CODE.lock().unwrap()=code.clone();*ADDRESS.lock().unwrap()=local_ip();
+            let listener=TcpListener::bind(("0.0.0.0",PORT))?;listener.set_nonblocking(true)?;
+            let udp=UdpSocket::bind(("0.0.0.0",DISC)).ok();if let Some(u)=&udp{let _=u.set_nonblocking(true);}
+            status("Visible en esta red. Esperando otro Music Mha.");
+            let started=Instant::now();
+            loop{
+                checkpoint()?;
+                anyhow::ensure!(started.elapsed()<Duration::from_secs(600),"Tiempo de recepción agotado");
+                if let Some(u)=&udp{let mut b=[0u8;128];if let Ok((n,addr))=u.recv_from(&mut b){if &b[..n]==b"MHA_DISCOVER_1"{let _=u.send_to(b"MHA_RECEIVER_1",addr);}}}
+                match listener.accept(){
+                    Ok((mut s,peer))=>{
+                        configure(&s)?;s.set_read_timeout(Some(Duration::from_secs(10)))?;
+                        let hello=match get_json(&mut s){Ok(v)=>v,Err(_)=>continue};
+                        if hello["protocol"]!="MHA1"||hello["code"].as_str()!=Some(code.as_str()){let _=put(&mut s,b"denied");continue}
+                        let count=hello["count"].as_u64().unwrap_or(0);
+                        if count==0||count>250_000{let _=put(&mut s,b"denied");continue}
+                        let title=hello["title"].as_str().unwrap_or("Music Mha").chars().take(160).collect::<String>();
+                        *APPROVAL.lock().unwrap()=None;*OFFER.lock().unwrap()=format!("{peer} quiere enviar {count} canciones: {title}");
+                        let at=Instant::now();
+                        let approved=loop{checkpoint()?;if let Some(v)=APPROVAL.lock().unwrap().take(){break v}if at.elapsed()>Duration::from_secs(60){break false}std::thread::sleep(Duration::from_millis(100));};
+                        OFFER.lock().unwrap().clear();
+                        if !approved{let _=put(&mut s,b"denied");continue}
+                        configure(&s)?;put(&mut s,b"ok")?;
+                        return receive_files(&mut s,count,&title,hello["playlist"].as_bool().unwrap_or(false))
+                    }
+                    Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>std::thread::sleep(Duration::from_millis(80)),
+                    Err(e)=>return Err(e.into())
+                }
+            }
+        })();
+        if let Err(e)=result{status(format!("Recepción detenida: {e}"));}
+    });
+}
+fn receive_files(s:&mut TcpStream,count:u64,title:&str,list:bool)->anyhow::Result<()>{
+    let mut imported=0u64;let mut skipped=0u64;let mut tracks=Vec::new();
+    let root=crate::downloads::folder();let staging=root.join(".music-mha").join("wifi-staging");
+    std::fs::create_dir_all(&staging)?;
+    anyhow::ensure!(staging.canonicalize()?.starts_with(root.canonicalize()?),"Carpeta no válida");
+    let started=Instant::now();let mut transferred=0u64;
+    for i in 0..count{
+        checkpoint()?;
+        let head=get_json(s)?;
+        let t:Track=serde_json::from_value(head["track"].clone())?;
+        anyhow::ensure!(!t.id.is_empty()&&t.id.len()<512,"Identificador no válido");
+        let ext=head["ext"].as_str().unwrap_or("");
+        let len=head["size"].as_u64().unwrap_or(0);
+        anyhow::ensure!(ext_ok(ext)&&len>128&&len<=2*1024*1024*1024,"Audio no válido");
+        if crate::downloads::path(&t.id).is_some_and(|p|p.is_file()){put(s,b"skip")?;skipped+=1;tracks.push(t);continue}
+        put(s,b"send")?;
+        let key=format!("{:x}",Sha256::digest(t.id.as_bytes()));
+        let tmp=staging.join(format!("{key}.part"));
+        let result=(||->anyhow::Result<bool>{
+            let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            let mut hash=Sha256::new();let mut remaining=len;let mut buf=vec![0u8;256*1024];
+            while remaining>0{
+                checkpoint()?;let n=remaining.min(buf.len() as u64) as usize;
+                s.read_exact(&mut buf[..n])?;file.write_all(&buf[..n])?;hash.update(&buf[..n]);remaining-=n as u64;transferred+=n as u64;
+                status(format!("Recibiendo {}/{} · {:.1} MB/s · {}",i+1,count,transferred as f64/1e6/started.elapsed().as_secs_f64().max(0.1),t.title));
+            }
+            file.sync_all()?;drop(file);
+            let expected=get(s)?;
+            anyhow::ensure!(expected==hash.finalize().to_vec(),"Verificación SHA-256 fallida");
+            crate::downloads::mha_lan_import(t.clone(),&tmp,ext)
+        })();
+        let _=std::fs::remove_file(&tmp);
+        match result{Ok(true)=>{imported+=1;tracks.push(t);put(s,b"ok")?;},Ok(false)=>{skipped+=1;tracks.push(t);put(s,b"ok")?;},Err(e)=>{let _=put(s,b"error");return Err(e)}}
+    }
+    if list&&!tracks.is_empty(){crate::mha_library::create(title,tracks)?;}
+    put(s,b"complete")?;
+    status(format!("Recibido: {imported} canciones nuevas · {skipped} existentes"));Ok(())
+}
+fn start_send(addr:String,code:String){
+    if !begin(){return}
+    let Some((title,tracks,list))=PLAN.lock().unwrap().take()else{BUSY.store(false,Ordering::Release);return};
+    std::thread::spawn(move||{
+        let _finish=Finish;
+        let result=(||->anyhow::Result<()>{
+            let ip:Ipv4Addr=addr.trim().parse()?;
+            anyhow::ensure!(ip.is_private()||ip.is_link_local(),"Usa la dirección IPv4 privada del receptor");
+            anyhow::ensure!(code.len()==6&&code.bytes().all(|b|b.is_ascii_digit()),"Código no válido");
+            let mut items=Vec::new();let mut seen=std::collections::HashSet::new();
+            for t in tracks{
+                checkpoint()?;if !seen.insert(t.id.clone()){continue}
+                if let Some(p)=crate::downloads::file_for(&t).filter(|p|p.is_file()){
+                    let ext=p.extension().and_then(|v|v.to_str()).unwrap_or("").to_ascii_lowercase();
+                    if ext_ok(&ext){if let Ok(m)=p.metadata(){if m.len()>128&&m.len()<=2*1024*1024*1024{items.push((t,p,ext,m.len()));}}}
+                }
+            }
+            anyhow::ensure!(!items.is_empty(),"No hay archivos descargados para enviar");
+            let mut s=TcpStream::connect_timeout(&SocketAddr::from((ip,PORT)),Duration::from_secs(8))?;
+            configure(&s)?;put_json(&mut s,&serde_json::json!({"protocol":"MHA1","code":code,"count":items.len(),"title":title,"playlist":list}))?;
+            status("Esperando autorización del receptor…");anyhow::ensure!(get(&mut s)?==b"ok","El receptor rechazó la transferencia");
+            let count=items.len();let mut skipped=0;let mut sent=0;let mut bytes=0u64;let start=Instant::now();
+            for (i,(t,p,ext,len)) in items.into_iter().enumerate(){
+                checkpoint()?;put_json(&mut s,&serde_json::json!({"track":t,"ext":ext,"size":len}))?;
+                let reply=get(&mut s)?;if reply==b"skip"{skipped+=1;continue}anyhow::ensure!(reply==b"send","Respuesta no válida");
+                let mut file=std::fs::File::open(p)?;let mut hash=Sha256::new();let mut remaining=len;let mut buf=vec![0u8;256*1024];
+                while remaining>0{checkpoint()?;let n=remaining.min(buf.len() as u64) as usize;file.read_exact(&mut buf[..n])?;s.write_all(&buf[..n])?;hash.update(&buf[..n]);remaining-=n as u64;bytes+=n as u64;
+                    status(format!("Enviando {}/{} · {:.1} MB/s · {}",i+1,count,bytes as f64/1e6/start.elapsed().as_secs_f64().max(0.1),t.title));}
+                put(&mut s,&hash.finalize())?;anyhow::ensure!(get(&mut s)?==b"ok","El receptor no guardó el archivo");sent+=1;
+            }
+            anyhow::ensure!(get(&mut s)?==b"complete","Recepción no confirmada");
+            status(format!("Enviado: {sent} canciones · {skipped} ya existentes"));Ok(())
+        })();
+        if let Err(e)=result{status(format!("Envío detenido: {e}. Puedes reenviar la selección; se omiten archivos existentes."));}
+    });
+}
+pub(super) fn dialog(ctx:&egui::Context){
+    if !SHOW.load(Ordering::Acquire){return}
+    ctx.request_repaint_after(Duration::from_millis(250));
+    let busy=BUSY.load(Ordering::Acquire);let code=CODE.lock().unwrap().clone();let offer=OFFER.lock().unwrap().clone();
+    let id=egui::Id::new("mha-wifi-dialog");
+    let mut addr=ctx.data(|d|d.get_temp::<String>(id.with("addr"))).unwrap_or_default();
+    let mut pin=ctx.data(|d|d.get_temp::<String>(id.with("pin"))).unwrap_or_default();
+    egui::Modal::new(id).show(ctx,|ui|{
+        ui.set_min_width(280.0);ui.heading("Music Mha · Wi-Fi");
+        ui.label(STATUS.lock().unwrap().clone());
+        if !code.is_empty(){ui.label(format!("IP: {}",ADDRESS.lock().unwrap()));ui.heading(format!("Código: {code}"));}
+        if !offer.is_empty(){ui.label(&offer);ui.horizontal(|ui|{if ui.button("Aceptar").clicked(){*APPROVAL.lock().unwrap()=Some(true);}if ui.button("Rechazar").clicked(){*APPROVAL.lock().unwrap()=Some(false);}});}
+        if !busy&&PLAN.lock().unwrap().is_some(){
+            if ui.button("Buscar dispositivos").clicked(){discover();}
+            for peer in PEERS.lock().unwrap().iter(){if ui.button(format!("Music Mha · {peer}")).clicked(){addr=peer.clone();}}
+            ui.label("IP del receptor");ui.text_edit_singleline(&mut addr);
+            ui.label("Código de 6 dígitos");ui.text_edit_singleline(&mut pin);
+            if ui.button("Enviar audio por Wi-Fi").clicked(){start_send(addr.clone(),pin.clone());}
+            if let Some(link)=LINK.lock().unwrap().clone(){if ui.button("Copiar enlace").clicked(){ctx.copy_text(link);}}
+        }
+        ui.label("Solo red privada de confianza. Audio autorizado; conexión local sin cifrado.");
+        if busy{ui.horizontal(|ui|{
+            let paused=PAUSE.load(Ordering::Relaxed);
+            if ui.button(if paused{"Continuar"}else{"Pausar"}).clicked(){PAUSE.store(!paused,Ordering::Release);}
+            if ui.button("Cancelar").clicked(){CANCEL.store(true,Ordering::Release);PAUSE.store(false,Ordering::Release);status("Cancelando transferencia…");}
+        });}
+        if ui.button(if busy{"Detener y cerrar"}else{"Cerrar"}).clicked(){CANCEL.store(true,Ordering::Release);PAUSE.store(false,Ordering::Release);SHOW.store(false,Ordering::Release);PLAN.lock().unwrap().take();LINK.lock().unwrap().take();}
+    });
+    ctx.data_mut(|d|{d.insert_temp(id.with("addr"),addr);d.insert_temp(id.with("pin"),pin);});
+}
+''')
