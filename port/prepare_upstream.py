@@ -3804,3 +3804,362 @@ pub(super) fn dialog(ctx:&egui::Context){
     ctx.data_mut(|d|{d.insert_temp(id.with("addr"),addr);d.insert_temp(id.with("pin"),pin);});
 }
 ''')
+
+
+# 0.5.8: authenticated encrypted LAN protocol v2, resumable media, native decoder.
+p=root/"Cargo.toml";s=p.read_text();s=change(s,'\nversion = "0.5.7"\n','\nversion = "0.5.8"\n');s=change(s,'sha2 = "0.10.9"','sha2 = "0.10.9"\nspake2 = "0.4"\nchacha20poly1305 = "0.10"\nhkdf = "0.12"');p.write_text(s)
+p=root/"src/downloads.rs";s=p.read_text()
+s+=r'''
+#[cfg(target_os="android")]
+pub fn mha_lan_lyrics(id:&str)->Option<std::path::PathBuf>{
+    let p=lyrics_file(id)?;if p.is_file(){Some(p)}else{let q=crate::data_dir().join("lyrics").join(p.file_name()?);q.is_file().then_some(q)}
+}
+#[cfg(target_os="android")]
+pub fn mha_lan_import_lyrics(id:&str,p:&Path)->anyhow::Result<()>{
+    let bytes=std::fs::read(p)?;
+    let set:LyricsSet=serde_json::from_slice(&bytes)?;
+    anyhow::ensure!(!set.sources.is_empty(),"Letras vacías");
+    let dest=lyrics_file(id).ok_or_else(||anyhow::anyhow!("Identificador no válido"))?;
+    if !dest.exists(){crate::mha_portable::atomic(&dest,&bytes)?;}
+    crate::mha_portable::update_lyrics(&[(id.to_owned(),1,0)]);
+    Ok(())
+}
+'''
+p.write_text(s)
+p=root/"src/video.rs";s=p.read_text()
+s+=r'''
+#[cfg(target_os="android")]
+pub fn mha_lan_video(t:&crate::model::Track)->Option<(crate::model::Track,std::path::PathBuf,serde_json::Value)>{
+    let v=mha_saved_pair(&t.id).map(|v|v.video).or_else(||mha_local_stream(&t.id).map(|_|t.clone()))?;
+    let meta=serde_json::from_slice(&std::fs::read(mha_video_meta(&v.id)).ok()?).ok()?;
+    Some((v.clone(),mha_video_dir().join(format!("{}.mp4",mha_video_key(&v.id))),meta))
+}
+#[cfg(target_os="android")]
+pub fn mha_lan_import_video(song:&str,v:&crate::model::Track,meta:&serde_json::Value,tmp:&std::path::Path)->anyhow::Result<()>{
+    if mha_local_stream(&v.id).is_some(){return mha_save_pair(song,v)}
+    let size=tmp.metadata()?.len();
+    anyhow::ensure!(meta["size"].as_u64()==Some(size),"Tamaño de video inválido");
+    let end=meta["index_end"].as_u64().ok_or_else(||anyhow::anyhow!("Falta índice"))?;
+    let start=meta["index_start"].as_u64().ok_or_else(||anyhow::anyhow!("Falta índice"))?;
+    let init=meta["init_end"].as_u64().ok_or_else(||anyhow::anyhow!("Falta cabecera"))?;
+    anyhow::ensure!(init<start&&start<=end&&end<size&&end<8*1024*1024,"Índice inválido");
+    let mut bytes=vec![0;end as usize+1];use std::io::Read;std::fs::File::open(tmp)?.read_exact(&mut bytes)?;
+    anyhow::ensure!(find(&bytes[..=init as usize],&["moov"]).and_then(parse_track).is_some(),"Video H264 inválido");
+    anyhow::ensure!(find(&bytes[start as usize..],&["sidx"]).and_then(|s|parse_index(s,end+1)).is_some(),"Índice de video inválido");
+    let dir=mha_video_dir();std::fs::create_dir_all(&dir)?;
+    let dest=dir.join(format!("{}.mp4",mha_video_key(&v.id)));
+    anyhow::ensure!(!dest.exists(),"Ya existe un video sin índice");
+    std::fs::rename(tmp,&dest)?;
+    crate::mha_portable::atomic(&mha_video_meta(&v.id),&serde_json::to_vec(meta)?)?;
+    crate::downloads::link_video(song,&v.id);mha_save_pair(song,v)
+}
+'''
+p.write_text(s)
+p=root/"src/ui/mha_lan.rs";s=p.read_text()
+s=change(s,'static LINK:Mutex<Option<String>>=Mutex::new(None);','''static LINK:Mutex<Option<String>>=Mutex::new(None);
+static OPTIONS:Mutex<(bool,bool,bool)>=Mutex::new((true,true,true));
+static SOCKET:Mutex<Option<TcpStream>>=Mutex::new(None);
+fn stop(){CANCEL.store(true,Ordering::Release);PAUSE.store(false,Ordering::Release);if let Some(s)=SOCKET.lock().unwrap().as_ref(){let _=s.shutdown(std::net::Shutdown::Both);}}
+''')
+s=change(s,'BUSY.store(false,Ordering::Release);OFFER.lock().unwrap().clear();CODE.lock().unwrap().clear();','SOCKET.lock().unwrap().take();BUSY.store(false,Ordering::Release);OFFER.lock().unwrap().clear();CODE.lock().unwrap().clear();')
+# Authenticated PAKE, distinct directional keys, monotonically numbered AEAD records.
+a=s.index('fn put(s:&mut TcpStream');b=s.index('fn ext_ok(',a)
+s=s[:a]+r'''
+fn raw_put(s:&mut TcpStream,b:&[u8])->anyhow::Result<()>{
+    anyhow::ensure!(b.len()<=1024*1024+64,"Mensaje demasiado largo");
+    s.write_all(&(b.len() as u32).to_be_bytes())?;s.write_all(b)?;Ok(())
+}
+fn raw_get(s:&mut TcpStream)->anyhow::Result<Vec<u8>>{
+    let mut n=[0;4];s.read_exact(&mut n)?;let n=u32::from_be_bytes(n) as usize;
+    anyhow::ensure!(n<=1024*1024+64,"Mensaje demasiado largo");let mut b=vec![0;n];s.read_exact(&mut b)?;Ok(b)
+}
+use chacha20poly1305::{ChaCha20Poly1305,KeyInit,aead::Aead};
+struct Secure{socket:TcpStream,tx:ChaCha20Poly1305,rx:ChaCha20Poly1305,send:u64,recv:u64}
+fn nonce(n:u64)->[u8;12]{let mut out=[0;12];out[4..].copy_from_slice(&n.to_be_bytes());out}
+fn secure(mut socket:TcpStream,code:&str,client:bool)->anyhow::Result<Secure>{
+    use spake2::{Spake2,Ed25519Group,Identity,Password};
+    let p=Password::new(code.as_bytes());let a=Identity::new(b"Music Mha sender v2");let b=Identity::new(b"Music Mha receiver v2");
+    let (state,msg)=if client{Spake2::<Ed25519Group>::start_a(&p,&a,&b)}else{Spake2::<Ed25519Group>::start_b(&p,&a,&b)};
+    raw_put(&mut socket,&msg)?;let remote=raw_get(&mut socket)?;
+    let key=state.finish(&remote).map_err(|_|anyhow::anyhow!("Código incorrecto o protocolo incompatible"))?;
+    let hk=hkdf::Hkdf::<Sha256>::new(Some(b"Music Mha LAN v2"),&key);
+    let mut keys=[0u8;64];hk.expand(b"sender to receiver / receiver to sender",&mut keys).map_err(|_|anyhow::anyhow!("Error de clave"))?;
+    let (a,b)=keys.split_at(32);let (tx,rx)=if client{(a,b)}else{(b,a)};
+    let mut s=Secure{socket,tx:ChaCha20Poly1305::new_from_slice(tx).unwrap(),rx:ChaCha20Poly1305::new_from_slice(rx).unwrap(),send:0,recv:0};
+    put(&mut s,b"MHA2-confirm")?;anyhow::ensure!(get(&mut s)?==b"MHA2-confirm","Código incorrecto");
+    *SOCKET.lock().unwrap()=Some(s.socket.try_clone()?);Ok(s)
+}
+fn put(s:&mut Secure,b:&[u8])->anyhow::Result<()>{
+    anyhow::ensure!(b.len()<=1024*1024,"Mensaje demasiado largo");
+    let n=nonce(s.send);let sealed=s.tx.encrypt((&n).into(),b).map_err(|_|anyhow::anyhow!("Error de cifrado"))?;
+    s.send=s.send.checked_add(1).ok_or_else(||anyhow::anyhow!("Límite de sesión"))?;raw_put(&mut s.socket,&sealed)
+}
+fn get(s:&mut Secure)->anyhow::Result<Vec<u8>>{
+    let b=raw_get(&mut s.socket)?;let n=nonce(s.recv);
+    let plain=s.rx.decrypt((&n).into(),b.as_slice()).map_err(|_|anyhow::anyhow!("Verificación de sesión fallida"))?;
+    s.recv=s.recv.checked_add(1).ok_or_else(||anyhow::anyhow!("Límite de sesión"))?;Ok(plain)
+}
+fn put_json(s:&mut Secure,v:&serde_json::Value)->anyhow::Result<()>{put(s,&serde_json::to_vec(v)?)}
+fn get_json(s:&mut Secure)->anyhow::Result<serde_json::Value>{Ok(serde_json::from_slice(&get(s)?)?)}
+'''+s[b:]
+s=s.replace('MHA_DISCOVER_1','MHA_DISCOVER_2').replace('MHA_RECEIVER_1','MHA_RECEIVER_2')
+s=change(s,'Ok((mut s,peer))=>{\n                        configure(&s)?;s.set_read_timeout(Some(Duration::from_secs(10)))?;\n                        let hello=match get_json(&mut s){Ok(v)=>v,Err(_)=>continue};\n                        if hello["protocol"]!="MHA1"||hello["code"].as_str()!=Some(code.as_str()){let _=put(&mut s,b"denied");continue}','''Ok((socket,peer))=>{
+                        configure(&socket)?;socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+                        let mut s=match secure(socket,&code,false){Ok(v)=>v,Err(_)=>{std::thread::sleep(Duration::from_secs(1));continue}};
+                        let hello=match get_json(&mut s){Ok(v)=>v,Err(_)=>continue};
+                        if hello["protocol"]!="MHA2"{let _=put(&mut s,b"denied");continue}''')
+s=s.replace('configure(&s)?;put(&mut s,b"ok")?;','configure(&s.socket)?;put(&mut s,b"ok")?;')
+s=s.replace('quiere enviar {count} canciones','quiere enviar {count} archivos')
+a=s.index('fn receive_files(');b=s.index('pub(super) fn dialog(',a)
+s=s[:a]+r'''
+#[derive(Clone)]
+struct Item{track:Track,path:PathBuf,kind:String,ext:String,video:Option<Track>,meta:serde_json::Value}
+fn digest(p:&std::path::Path)->anyhow::Result<(u64,String)>{
+    let mut f=std::fs::File::open(p)?;let mut hash=Sha256::new();let mut size=0u64;let mut buf=vec![0;256*1024];
+    loop{checkpoint()?;let n=f.read(&mut buf)?;if n==0{break}hash.update(&buf[..n]);size+=n as u64;}
+    Ok((size,format!("{:x}",hash.finalize())))
+}
+fn receive_files(s:&mut Secure,count:u64,title:&str,list:bool)->anyhow::Result<()>{
+    let root=crate::downloads::folder();let staging=crate::mha_portable::root().join("wifi-staging");
+    std::fs::create_dir_all(&staging)?;
+    anyhow::ensure!(staging.canonicalize()?.starts_with(root.canonicalize()?),"Carpeta no válida");
+    let(mut imported,mut skipped)=(0u64,0u64);let mut tracks=Vec::new();let started=Instant::now();let mut bytes=0u64;
+    for i in 0..count{
+        checkpoint()?;anyhow::ensure!(crate::downloads::folder()==root,"Cambió la carpeta de descargas");
+        let head=get_json(s)?;let t:Track=serde_json::from_value(head["track"].clone())?;
+        anyhow::ensure!(!t.id.is_empty()&&t.id.len()<512,"Identificador no válido");
+        let kind=head["kind"].as_str().unwrap_or("");let ext=head["ext"].as_str().unwrap_or("");
+        let len=head["size"].as_u64().unwrap_or(0);let hash=head["hash"].as_str().unwrap_or("");
+        anyhow::ensure!(hash.len()==64&&hash.bytes().all(|b|b.is_ascii_hexdigit())&&len>0&&len<=2*1024*1024*1024,"Archivo no válido");
+        anyhow::ensure!(match kind{"audio"=>ext_ok(ext),"video"=>ext=="mp4","lyrics"=>ext=="json"&&len<=16*1024*1024,_=>false},"Tipo no válido");
+        let video:Option<Track>=serde_json::from_value(head["video"].clone())?;
+        let exists=match kind{"audio"=>crate::downloads::path(&t.id).is_some_and(|p|p.is_file()),"video"=>video.as_ref().is_some_and(|v|crate::video::mha_local_stream(&v.id).is_some()),"lyrics"=>crate::downloads::mha_has_lyrics(&t.id),_=>false};
+        if exists{
+            if kind=="video"{if let Some(v)=&video{crate::video::mha_save_pair(&t.id,v)?;}}
+            if kind=="audio"{tracks.push(t);}
+            put_json(s,&serde_json::json!({"skip":true}))?;skipped+=1;continue
+        }
+        let key=format!("{:x}",Sha256::digest(format!("{}:{kind}:{hash}",t.id).as_bytes()));
+        let tmp=staging.join(format!("{key}.{ext}.part"));
+        anyhow::ensure!(!std::fs::symlink_metadata(&tmp).is_ok_and(|m|m.file_type().is_symlink()),"Archivo temporal no válido");
+        let mut file=std::fs::OpenOptions::new().create(true).append(true).open(&tmp)?;
+        let mut at=file.metadata()?.len();
+        if at>len{file.set_len(0)?;at=0;}
+        put_json(s,&serde_json::json!({"offset":at}))?;
+        while at<len{
+            checkpoint()?;let chunk=get(s)?;anyhow::ensure!(!chunk.is_empty()&&chunk.len()<=256*1024&&at+chunk.len() as u64<=len,"Fragmento inválido");
+            file.write_all(&chunk)?;at+=chunk.len() as u64;bytes+=chunk.len() as u64;
+            status(format!("Recibiendo {}/{} · {}% · {:.1} MB/s · {}",i+1,count,at*100/len,bytes as f64/1e6/started.elapsed().as_secs_f64().max(0.1),t.title));
+        }
+        file.sync_all()?;drop(file);
+        let (_,actual)=digest(&tmp)?;
+        if actual!=hash{let _=std::fs::remove_file(&tmp);let _=put(s,b"error");anyhow::bail!("Verificación SHA-256 fallida")}
+        // A final name with the correct extension is necessary for audio tag validation.
+        let ready=staging.join(format!("{key}.{ext}"));std::fs::rename(&tmp,&ready)?;
+        let result=match kind{
+            "audio"=>crate::downloads::mha_lan_import(t.clone(),&ready,ext).map(|_|()),
+            "video"=>crate::video::mha_lan_import_video(&t.id,video.as_ref().ok_or_else(||anyhow::anyhow!("Falta video"))?,&head["meta"],&ready),
+            "lyrics"=>crate::downloads::mha_lan_import_lyrics(&t.id,&ready),
+            _=>unreachable!()
+        };
+        if let Err(e)=result{if ready.exists(){let _=std::fs::rename(&ready,&tmp);}let _=put(s,b"error");return Err(e)}
+        let _=std::fs::remove_file(ready);imported+=1;if kind=="audio"{tracks.push(t);}put(s,b"ok")?;
+    }
+    if list&&!tracks.is_empty(){crate::mha_library::create(title,tracks)?;}
+    crate::downloads::mha_backup_now();
+    put(s,b"complete")?;status(format!("Recibido: {imported} archivos nuevos · {skipped} existentes"));Ok(())
+}
+fn start_send(addr:String,code:String){
+    if !begin(){return}
+    let Some((title,tracks,list))=PLAN.lock().unwrap().clone()else{BUSY.store(false,Ordering::Release);return};
+    let (audio,videos,lyrics)=*OPTIONS.lock().unwrap();
+    std::thread::spawn(move||{
+        let _finish=Finish;
+        let result=(||->anyhow::Result<()>{
+            let ip:Ipv4Addr=addr.trim().parse()?;
+            anyhow::ensure!(ip.is_private()||ip.is_link_local(),"Usa la IPv4 privada del receptor");
+            anyhow::ensure!(code.len()==6&&code.bytes().all(|b|b.is_ascii_digit()),"Código no válido");
+            let mut items=Vec::new();let mut seen=std::collections::HashSet::new();
+            for t in tracks{
+                checkpoint()?;if !seen.insert(t.id.clone()){continue}
+                if audio{if let Some(p)=crate::downloads::file_for(&t).filter(|p|p.is_file()){
+                    let ext=p.extension().and_then(|v|v.to_str()).unwrap_or("").to_ascii_lowercase();
+                    if ext_ok(&ext){items.push(Item{track:t.clone(),path:p,kind:"audio".into(),ext,video:None,meta:serde_json::Value::Null});}
+                }}
+                if videos{if let Some((v,p,m))=crate::video::mha_lan_video(&t){items.push(Item{track:t.clone(),path:p,kind:"video".into(),ext:"mp4".into(),video:Some(v),meta:m});}}
+                if lyrics{if let Some(p)=crate::downloads::mha_lan_lyrics(&t.id){items.push(Item{track:t.clone(),path:p,kind:"lyrics".into(),ext:"json".into(),video:None,meta:serde_json::Value::Null});}}
+            }
+            anyhow::ensure!(!items.is_empty(),"No hay archivos de los tipos seleccionados");
+            let socket=TcpStream::connect_timeout(&SocketAddr::from((ip,PORT)),Duration::from_secs(8))?;configure(&socket)?;
+            let mut s=secure(socket,&code,true)?;
+            put_json(&mut s,&serde_json::json!({"protocol":"MHA2","count":items.len(),"title":title,"playlist":list}))?;
+            status("Esperando autorización del receptor…");anyhow::ensure!(get(&mut s)?==b"ok","El receptor rechazó la transferencia");
+            let count=items.len();let(mut skipped,mut sent,mut bytes)=(0,0,0u64);let start=Instant::now();
+            for (i,item) in items.into_iter().enumerate(){
+                checkpoint()?;status(format!("Verificando {}/{} · {}",i+1,count,item.track.title));
+                let(len,hash)=digest(&item.path)?;
+                put_json(&mut s,&serde_json::json!({"track":item.track,"kind":item.kind,"ext":item.ext,"size":len,"hash":hash,"video":item.video,"meta":item.meta}))?;
+                let reply=get_json(&mut s)?;if reply["skip"]==true{skipped+=1;continue}
+                let mut at=reply["offset"].as_u64().ok_or_else(||anyhow::anyhow!("Respuesta inválida"))?;
+                anyhow::ensure!(at<=len,"Punto de reanudación inválido");
+                use std::io::{Seek,SeekFrom};let mut file=std::fs::File::open(item.path)?;file.seek(SeekFrom::Start(at))?;
+                let mut buf=vec![0u8;256*1024];
+                while at<len{checkpoint()?;let n=(len-at).min(buf.len() as u64) as usize;file.read_exact(&mut buf[..n])?;put(&mut s,&buf[..n])?;at+=n as u64;bytes+=n as u64;
+                    status(format!("Enviando {}/{} · {}% · {:.1} MB/s · {}",i+1,count,at*100/len,bytes as f64/1e6/start.elapsed().as_secs_f64().max(0.1),item.track.title));}
+                anyhow::ensure!(get(&mut s)?==b"ok","El receptor no guardó el archivo");sent+=1;
+            }
+            anyhow::ensure!(get(&mut s)?==b"complete","Recepción no confirmada");
+            PLAN.lock().unwrap().take();status(format!("Enviado: {sent} archivos · {skipped} ya existentes"));Ok(())
+        })();
+        if let Err(e)=result{status(format!("Envío detenido: {e}. Reintenta la misma selección para continuar."));}
+    });
+}
+'''+s[b:]
+s=change(s,'            if ui.button("Enviar audio por Wi-Fi").clicked(){start_send(addr.clone(),pin.clone());}','''            {let mut o=OPTIONS.lock().unwrap();ui.checkbox(&mut o.0,"Música");ui.checkbox(&mut o.1,"Videos guardados");ui.checkbox(&mut o.2,"Letras offline");}
+            if ui.button("Enviar por Wi-Fi").clicked(){start_send(addr.clone(),pin.clone());}''')
+s=s.replace('Solo red privada de confianza. Audio autorizado; conexión local sin cifrado.','Conexión cifrada y autenticada por código. Solo contenido autorizado.')
+s=s.replace('CANCEL.store(true,Ordering::Release);PAUSE.store(false,Ordering::Release);status("Cancelando transferencia…");','stop();status("Cancelando transferencia…");')
+s=s.replace('CANCEL.store(true,Ordering::Release);PAUSE.store(false,Ordering::Release);SHOW.store(false,Ordering::Release);','stop();SHOW.store(false,Ordering::Release);')
+p.write_text(s)
+# Native MediaCodec for local H.264, with the existing software decoder as fallback.
+p=root/"src/video.rs";s=p.read_text()
+s=change(s,'                if let Err(e) = run(&stream, &http, &clock, &s) {','''                #[cfg(target_os="android")]
+                if let Some(path)=stream.url.strip_prefix("mha-local-video:"){
+                    match mha_codec::run(path,&clock,&s){
+                        Ok(())=>return,
+                        Err(e)=>{crate::mha_diag::event("video_decoder_fallback",&format!("{e}"));s.frames.lock().unwrap().clear();}
+                    }
+                }
+                if let Err(e) = run(&stream, &http, &clock, &s) {''')
+s+=r'''
+#[cfg(target_os="android")]
+#[path="mha_codec.rs"]
+mod mha_codec;
+'''
+p.write_text(s)
+(root/"src/mha_codec.rs").write_text(r'''
+// Android NDK MediaExtractor + MediaCodec, standard YUV420 output buffers.
+// Vendor-specific opaque layouts deliberately fall back to OpenH264.
+use super::*;
+use std::{ffi::{c_void,c_char,CStr},os::fd::AsRawFd,ptr};
+type P=*mut c_void;
+#[repr(C)]
+struct Info{offset:i32,size:i32,pts:i64,flags:u32}
+#[link(name="mediandk")]
+unsafe extern "C"{
+    fn AMediaExtractor_new()->P;
+    fn AMediaExtractor_delete(p:P)->i32;
+    fn AMediaExtractor_setDataSourceFd(p:P,fd:i32,offset:i64,length:i64)->i32;
+    fn AMediaExtractor_getTrackCount(p:P)->usize;
+    fn AMediaExtractor_getTrackFormat(p:P,i:usize)->P;
+    fn AMediaExtractor_selectTrack(p:P,i:usize)->i32;
+    fn AMediaExtractor_readSampleData(p:P,b:*mut u8,n:usize)->isize;
+    fn AMediaExtractor_getSampleTime(p:P)->i64;
+    fn AMediaExtractor_advance(p:P)->bool;
+    fn AMediaExtractor_seekTo(p:P,t:i64,mode:i32)->i32;
+    fn AMediaFormat_delete(p:P)->i32;
+    fn AMediaFormat_getString(p:P,k:*const c_char,out:*mut *const c_char)->bool;
+    fn AMediaFormat_getInt32(p:P,k:*const c_char,out:*mut i32)->bool;
+    fn AMediaFormat_setInt32(p:P,k:*const c_char,v:i32);
+    fn AMediaCodec_createDecoderByType(mime:*const c_char)->P;
+    fn AMediaCodec_configure(p:P,f:P,s:P,c:P,flags:u32)->i32;
+    fn AMediaCodec_start(p:P)->i32;
+    fn AMediaCodec_stop(p:P)->i32;
+    fn AMediaCodec_delete(p:P)->i32;
+    fn AMediaCodec_flush(p:P)->i32;
+    fn AMediaCodec_dequeueInputBuffer(p:P,t:i64)->isize;
+    fn AMediaCodec_getInputBuffer(p:P,i:usize,n:*mut usize)->*mut u8;
+    fn AMediaCodec_queueInputBuffer(p:P,i:usize,offset:i64,size:usize,pts:u64,flags:u32)->i32;
+    fn AMediaCodec_dequeueOutputBuffer(p:P,info:*mut Info,t:i64)->isize;
+    fn AMediaCodec_getOutputBuffer(p:P,i:usize,n:*mut usize)->*mut u8;
+    fn AMediaCodec_releaseOutputBuffer(p:P,i:usize,render:bool)->i32;
+    fn AMediaCodec_getOutputFormat(p:P)->P;
+}
+struct Extract(P);impl Drop for Extract{fn drop(&mut self){unsafe{AMediaExtractor_delete(self.0);}}}
+struct Format(P);impl Drop for Format{fn drop(&mut self){unsafe{AMediaFormat_delete(self.0);}}}
+struct Codec(P,bool);impl Drop for Codec{fn drop(&mut self){unsafe{if self.1{AMediaCodec_stop(self.0);}AMediaCodec_delete(self.0);}}}
+fn ok(n:i32)->anyhow::Result<()>{anyhow::ensure!(n==0,"MediaCodec status {n}");Ok(())}
+fn val(f:P,k:&CStr,default:i32)->i32{let mut v=default;unsafe{AMediaFormat_getInt32(f,k.as_ptr(),&mut v);}v}
+struct Layout{w:usize,h:usize,stride:usize,slice:usize,kind:i32}
+impl Layout{
+    fn read(p:P)->anyhow::Result<Self>{
+        let w=val(p,c"width",0);let h=val(p,c"height",0);let stride=val(p,c"stride",w).max(w);let slice=val(p,c"slice-height",h).max(h);let kind=val(p,c"color-format",0);
+        anyhow::ensure!(w>0&&h>0&&w<=4096&&h<=4096&&stride<=8192&&slice<=8192&&matches!(kind,19|21),"Formato de salida no compatible ({kind})");
+        // Avoid interpreting cropped or proprietary buffers as linear YUV.
+        anyhow::ensure!(val(p,c"crop-left",0)==0&&val(p,c"crop-top",0)==0,"Recorte de hardware no compatible");
+        Ok(Self{w:w as usize,h:h as usize,stride:stride as usize,slice:slice as usize,kind})
+    }
+    fn image(&self,b:&[u8])->anyhow::Result<egui::ColorImage>{
+        let ylen=self.stride*self.slice;let cs=self.stride.div_ceil(2);let ch=self.slice.div_ceil(2);
+        let needed=if self.kind==19{ylen+2*cs*ch}else{ylen+self.stride*ch};
+        anyhow::ensure!(b.len()>=needed,"Buffer YUV incompleto");
+        let step=if self.h>720{2}else{1};let w=self.w/step;let h=self.h/step;let mut pixels=Vec::with_capacity(w*h);
+        for row in 0..h{for col in 0..w{
+            let x=col*step;let y=row*step;let yy=(b[y*self.stride+x] as i32-16).max(0);
+            let(u,v)=if self.kind==19{let i=(y/2)*cs+x/2;(b[ylen+i],b[ylen+cs*ch+i])}else{let i=ylen+(y/2)*self.stride+(x/2)*2;(b[i],b[i+1])};
+            let u=u as i32-128;let v=v as i32-128;
+            let c=|n:i32|((n+128)>>8).clamp(0,255) as u8;
+            pixels.push(egui::Color32::from_rgb(c(298*yy+459*v),c(298*yy-55*u-136*v),c(298*yy+541*u)));
+        }}
+        Ok(egui::ColorImage{size:[w,h],source_size:egui::vec2(w as f32,h as f32),pixels})
+    }
+}
+pub(super) fn run(path:&str,status:&AudioStatus,shared:&Shared)->anyhow::Result<()>{
+    unsafe{
+        let file=std::fs::File::open(path)?;let e=Extract(AMediaExtractor_new());anyhow::ensure!(!e.0.is_null(),"Extractor no disponible");
+        ok(AMediaExtractor_setDataSourceFd(e.0,file.as_raw_fd(),0,file.metadata()?.len() as i64))?;
+        let mut found=None;
+        for i in 0..AMediaExtractor_getTrackCount(e.0){
+            let raw=AMediaExtractor_getTrackFormat(e.0,i);if raw.is_null(){continue}let f=Format(raw);let mut mime=ptr::null();
+            if AMediaFormat_getString(f.0,c"mime".as_ptr(),&mut mime)&&!mime.is_null()&&CStr::from_ptr(mime).to_bytes()==b"video/avc"{found=Some((i,f));break}
+        }
+        let(i,f)=found.ok_or_else(||anyhow::anyhow!("No hay pista H264"))?;ok(AMediaExtractor_selectTrack(e.0,i))?;
+        let mut c=Codec(AMediaCodec_createDecoderByType(c"video/avc".as_ptr()),false);anyhow::ensure!(!c.0.is_null(),"MediaCodec no disponible");
+        AMediaFormat_setInt32(f.0,c"color-format".as_ptr(),19);
+        ok(AMediaCodec_configure(c.0,f.0,ptr::null_mut(),ptr::null_mut(),0))?;ok(AMediaCodec_start(c.0))?;c.1=true;
+        let mut layout=None;let mut eos=false;let mut last=status.position_smooth().as_secs_f64();let mut seen=std::time::Instant::now();
+        ok(AMediaExtractor_seekTo(e.0,(last*1e6) as i64,0))?;
+        let mut first=true;
+        while !shared.stop.load(Ordering::Relaxed){
+            let now=status.position_smooth().as_secs_f64();
+            if (now-last).abs()>1.5{
+                ok(AMediaCodec_flush(c.0))?;ok(AMediaExtractor_seekTo(e.0,(now*1e6) as i64,0))?;
+                shared.frames.lock().unwrap().clear();eos=false;seen=std::time::Instant::now();
+            }
+            last=now;
+            if shared.frames.lock().unwrap().len()>=READY{std::thread::sleep(Duration::from_millis(10));continue}
+            if !eos{
+                let i=AMediaCodec_dequeueInputBuffer(c.0,2000);
+                if i>=0{
+                    let mut cap=0;let p=AMediaCodec_getInputBuffer(c.0,i as usize,&mut cap);
+                    anyhow::ensure!(!p.is_null()&&cap>0,"Buffer de entrada no disponible");
+                    let n=AMediaExtractor_readSampleData(e.0,p,cap);
+                    if n<0{ok(AMediaCodec_queueInputBuffer(c.0,i as usize,0,0,0,4))?;eos=true;}
+                    else{let pts=AMediaExtractor_getSampleTime(e.0).max(0) as u64;ok(AMediaCodec_queueInputBuffer(c.0,i as usize,0,n as usize,pts,0))?;AMediaExtractor_advance(e.0);}
+                }
+            }
+            let mut info=Info{offset:0,size:0,pts:0,flags:0};
+            let i=AMediaCodec_dequeueOutputBuffer(c.0,&mut info,5000);
+            if i == -2{let f=Format(AMediaCodec_getOutputFormat(c.0));anyhow::ensure!(!f.0.is_null(),"Sin formato");layout=Some(Layout::read(f.0)?);}
+            else if i>=0{
+                let result=(||->anyhow::Result<Option<Frame>>{
+                    if info.size<=0||info.flags&2!=0{return Ok(None)}
+                    let pts=info.pts as f64/1e6;
+                    if pts<now-0.08{return Ok(None)}
+                    let l=layout.as_ref().ok_or_else(||anyhow::anyhow!("Sin formato de salida"))?;
+                    let mut cap=0;let ptr=AMediaCodec_getOutputBuffer(c.0,i as usize,&mut cap);
+                    anyhow::ensure!(!ptr.is_null()&&info.offset>=0,"Buffer de salida inválido");
+                    let b=std::slice::from_raw_parts(ptr.add(info.offset as usize),info.size as usize);
+                    Ok(Some(Frame{pts,image:l.image(b)?}))
+                })();
+                ok(AMediaCodec_releaseOutputBuffer(c.0,i as usize,false))?;
+                if let Some(frame)=result?{if first{crate::mha_diag::event("video_decoder","MediaCodec NDK");first=false;}shared.frames.lock().unwrap().push_back(frame);seen=std::time::Instant::now();}
+                if info.flags&4!=0{while !shared.stop.load(Ordering::Relaxed){if (status.position_smooth().as_secs_f64()-last).abs()>1.5{return Err(anyhow::anyhow!("Reinicio tras fin de video"));}std::thread::sleep(Duration::from_millis(50));}return Ok(())}
+            }
+            if seen.elapsed()>Duration::from_secs(12){anyhow::bail!("MediaCodec no entregó fotogramas")}
+        }
+        Ok(())
+    }
+}
+''')
+p=root/"src/ui/mha_native.rs";s=p.read_text();s=change(s,'Motor actual: OpenH264 (software). Los archivos existentes conservan su resolución original.','Videos offline: MediaCodec si el dispositivo admite salida compatible; OpenH264 como respaldo. Los archivos existentes conservan su resolución.');p.write_text(s)
