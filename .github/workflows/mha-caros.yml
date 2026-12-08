@@ -1,0 +1,45 @@
+name: Mha CarOS APK
+on:
+  push:
+    branches: [mha-caros]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: recipe
+      - uses: actions/checkout@v4
+        with:
+          repository: lordnordic-debug/StradaOS
+          ref: 76566b5201f0fabd051bc3a8553b82195672ea1e
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Apply privacy and compact UI overlay
+        run: python3 recipe/prepare.py upstream
+      - name: Build installable test APK
+        working-directory: upstream
+        run: bash gradlew --no-daemon assembleDebug
+      - name: Verify APK
+        run: |
+          APK=$(find upstream/app/build/outputs/apk/debug -name '*.apk' -print -quit)
+          test -n "$APK"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK"
+          mkdir -p dist
+          cp "$APK" dist/Mha-CarOS-0.1.0-debug.apk
+      - name: Package corresponding source
+        run: |
+          tar --exclude=.git --exclude=.gradle --exclude=build --exclude=link -czf dist/Mha-CarOS-0.1.0-source.tar.gz -C upstream .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mha-CarOS-0.1.0-APK-and-source
+          path: dist/
