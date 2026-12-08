@@ -25,6 +25,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Apply privacy and compact UI overlay
         run: python3 recipe/prepare.py upstream
+      - name: Test GPS stationary and moving
+        run: |
+          mkdir -p /tmp/mha-tests
+          javac -d /tmp/mha-tests recipe/MhaGpsFilter.java recipe/MhaGpsFilterTest.java
+          java -cp /tmp/mha-tests com.stradaos.launcher.MhaGpsFilterTest
       - name: Build installable test APK
         working-directory: upstream
         run: bash gradlew --no-daemon assembleDebug
@@ -35,11 +40,11 @@ jobs:
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$BT/apksigner" verify --print-certs "$APK"
           mkdir -p dist
-          cp "$APK" dist/Mha-CarOS-0.1.0-debug.apk
+          cp "$APK" dist/Mha-CarOS-0.2.0-debug.apk
       - name: Package corresponding source
         run: |
-          tar --exclude=.git --exclude=.gradle --exclude=build --exclude=link -czf dist/Mha-CarOS-0.1.0-source.tar.gz -C upstream .
+          tar --exclude=.git --exclude=.gradle --exclude=build --exclude=link -czf dist/Mha-CarOS-0.2.0-source.tar.gz -C upstream .
       - uses: actions/upload-artifact@v4
         with:
-          name: Mha-CarOS-0.1.0-APK-and-source
+          name: Mha-CarOS-0.2.0-APK-and-source
           path: dist/
