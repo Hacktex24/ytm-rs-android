@@ -3266,3 +3266,165 @@ t=t.replace('let control=36.0_f32.min((r.width()*0.10).max(27.0));','let control
 t=t.replace('vec2(control,if car{36.0}else{49.0})','vec2(control,if car{(r.bottom()-y-4.0).max(25.0)}else{49.0})')
 s=s[:a]+t+s[b:]
 p.write_text(s)
+
+
+# Music Mha 0.5.6: original animated appearance, height-aware shelves,
+# track-specific cover art and lower-cost video rendering on CarBox.
+p=root/"Cargo.toml";s=p.read_text();s=change(s,'\nversion = "0.5.5"\n','\nversion = "0.5.6"\n');p.write_text(s)
+p=root/"src/ui/mod.rs";s=p.read_text()
+s=change(s,'            theme::set_mode(&ctx,false);\n            let rect=screen.intersect(ui.max_rect());','            theme::set_mode(&ctx,false);\n            shell::background_clock(self,now);\n            let rect=screen.intersect(ui.max_rect());')
+# Track the actual car video view, rather than pausing work just because a
+# song has a video associated with it.
+s=change(s,'        if mha_native::mha_car() && self.np_open && self.current().is_some() {','''        if mha_native::mha_car() && self.np_open && self.current().is_some() {
+            crate::video::mha_car_video_visible(self.shown_video().is_some()&&self.playing());''')
+s=change(s,"        // How far each album or playlist being downloaded has got, for its cover's veil.","        #[cfg(target_os=\"android\")]\n        crate::video::mha_car_video_visible(false);\n        // How far each album or playlist being downloaded has got, for its cover's veil.")
+p.write_text(s)
+p=root/"src/ui/shell.rs";s=p.read_text()
+s=change(s,'fn mobile_progress_wave(app:&App,ui:&Ui,line:Rect,ratio:f32,animated:bool){','pub(super) fn mobile_progress_wave(app:&App,ui:&Ui,line:Rect,ratio:f32,animated:bool){')
+s=change(s,'    let h=if super::mha_native::mha_car(){36.0}else{46.0};','    let car=super::mha_native::mha_car();\n    if car{ui.add_space(8.0);}\n    let h=if car{52.0}else{46.0};')
+s=change(s,'egui::TextEdit::singleline(&mut app.search_text).hint_text(crate::tr!("nav-search-music")).desired_width(editrect.width())','egui::TextEdit::singleline(&mut app.search_text).hint_text(crate::tr!("nav-search-music")).desired_width(editrect.width()).font(egui::TextStyle::Body).min_size(editrect.size())')
+# Preserve collection artwork on cards, but never use it to render a song.
+s=change(s,'if let Some(t)=&track {widgets::paint_cover(ui,art,&t.thumbs,6.0,1.0);}','if let Some(t)=&track {widgets::paint_cover(ui,art,&crate::mha_art::mha_song_thumbs(t),6.0,1.0);}')
+p.write_text(s)
+p=root/"src/mha_art.rs";s=p.read_text()
+s+=r'''
+pub fn mha_song_thumbs(t:&Track)->Vec<Thumb>{
+    // Local tags and per-track artwork always win over collection artwork.
+    let mut thumbs=t.thumbs.iter().filter(|x|!x.url.starts_with("mha-collection:")&&!x.url.starts_with("mha-track:")).cloned().collect::<Vec<_>>();
+    if crate::downloads::mha_index_has(&t.id){return local_thumbs(t)}
+    if thumbs.is_empty(){thumbs=local_thumbs(t);}
+    thumbs
+}
+'''
+p.write_text(s)
+p=root/"src/ui/nowplaying.rs";s=p.read_text()
+s=change(s,'    let fill=if active{Color32::from_rgb(118,64,150)}else if hit.is_pointer_button_down_on(){Color32::from_gray(85)}else{Color32::from_rgba_unmultiplied(48,43,57,224)};','''    let accent=ui.ctx().data(|d|d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(Color32::from_rgb(180,153,230));
+    let fill=if active{theme::lerp_color(Color32::from_gray(24),accent,0.63)}else if hit.is_pointer_button_down_on(){theme::with_alpha(accent,0.55)}else{theme::glass(0.15)};''')
+a=s.index('fn mha_car_transport(');b=s.index('\n}',a)+2;t=s[a:b]
+t=t.replace('        let x=line.left()+line.width()*pos/total;\n        ui.painter().rect_filled(Rect::from_min_max(line.min,pos2(x,line.bottom())),2.0,app.accent_color());\n        ui.painter().circle_filled(pos2(x,line.center().y),5.0,Color32::WHITE);','        super::shell::mobile_progress_wave(app,ui,line,pos/total,app.playing()&&app.seek_drag.is_none()&&app.shown_video().is_none());')
+t=t.replace('if i==2{ui.painter().circle_filled(cell.center(),size/2.0,Color32::WHITE);}','if i==2{ui.painter().circle_filled(cell.center(),size/2.0,app.accent_color());}')
+t=t.replace('else if active||hit.is_pointer_button_down_on(){ui.painter().rect_filled(cell.shrink(3.0),5.0,Color32::from_white_alpha(35));}','else if active||hit.is_pointer_button_down_on(){ui.painter().rect_filled(cell.shrink(3.0),5.0,theme::with_alpha(app.accent_color(),0.24));}')
+s=s[:a]+t+s[b:]
+a=s.index('pub(super) fn mha_car_player(');t=s[a:]
+t=t.replace('d.remove::<bool>(egui::Id::new("mha-car-video-parked"));','')
+t=t.replace('    ui.painter().rect_filled(area,0.0,Color32::from_rgb(24,20,33));','    backdrop(app,ui,area,area,now,None);')
+t=t.replace('        widgets::paint_cover(ui,art,&track.thumbs,5.0,1.0);','''        let thumbs=crate::mha_art::mha_song_thumbs(&track);
+        widgets::paint_cover(ui,art,&thumbs,5.0,1.0);
+        let px=(side*ui.ctx().pixels_per_point()) as u32;
+        if let Some((tex,shown))=cover_clip(app,ui.ctx(),&track,px,now){
+            egui::Image::from_texture(&tex).corner_radius(5.0).tint(Color32::WHITE.gamma_multiply(shown)).paint_at(ui,art);
+        }''')
+t=t.replace('    ui.painter().rect_filled(transport.expand2(vec2(4.0,3.0)),5.0,Color32::from_rgb(39,34,50));','    ui.painter().rect_filled(transport.expand2(vec2(4.0,3.0)),5.0,theme::glass(0.12));')
+s=s[:a]+t
+# Retain a parked-use confirmation for the session, not each song or audio switch.
+s=s.replace('        d.remove::<bool>(egui::Id::new("mha-car-video-parked"));\n','')
+# A separate car playback quality is used at the request site, without changing
+# the phone preference or discarding existing downloads.
+s=change(s,'max_height: app.video_quality });\n    }\n    // On its way at another quality','max_height: { #[cfg(target_os="android")] { if super::mha_native::mha_car(){super::mha_native::mha_car_quality()}else{app.video_quality} } #[cfg(not(target_os="android"))] {app.video_quality} } });\n    }\n    // On its way at another quality')
+# Skip backdrop/ambient/content analysis for full-screen car video. The frame
+# is already the background and these CPU passes are redundant.
+s=change(s,'        if app.look().background.video_backdrop && ctx.input(|i| i.time) - app.video_art_at > 0.25 {','        let car_video={#[cfg(target_os="android")]{super::mha_native::mha_car()&&app.np_open}#[cfg(not(target_os="android"))]{false}};\n        if !car_video && app.look().background.video_backdrop && ctx.input(|i| i.time) - app.video_art_at > 0.25 {')
+s=change(s,'        if app.ambient_light {\n            let colors = crate::video::glow_colors','        if !car_video && app.ambient_light {\n            let colors = crate::video::glow_colors')
+s=change(s,'        if app.video_fill && app.video_full && now - app.video_content_at > 0.5 {','        if !car_video && app.video_fill && app.video_full && now - app.video_content_at > 0.5 {')
+p.write_text(s)
+p=root/"src/ui/mha_native.rs";s=p.read_text()
+s+=r'''
+static MHA_CAR_QUALITY:std::sync::LazyLock<std::sync::atomic::AtomicU32>=std::sync::LazyLock::new(||{
+    let q=std::fs::read_to_string(crate::data_dir().join("mha-car-quality.txt")).ok().and_then(|s|s.trim().parse::<u32>().ok()).filter(|v|[360,480,720,1080].contains(v)).unwrap_or(480);
+    std::sync::atomic::AtomicU32::new(q)
+});
+pub(super) fn mha_car_quality()->u32{MHA_CAR_QUALITY.load(std::sync::atomic::Ordering::Relaxed)}
+pub(super) fn mha_car_quality_settings(ui:&mut egui::Ui,app:&mut App){
+    let before=mha_car_quality();let mut q=before;
+    ui.label("Resolución de video CarBox");
+    ui.horizontal_wrapped(|ui|{for h in [360,480,720,1080]{ui.radio_value(&mut q,h,format!("{h}p"));}});
+    if q!=before{
+        MHA_CAR_QUALITY.store(q,std::sync::atomic::Ordering::Relaxed);
+        let _=std::fs::write(crate::data_dir().join("mha-car-quality.txt"),q.to_string());
+        if mha_car(){app.video=None;app.video_frame=None;ui.ctx().request_repaint();}
+    }
+    ui.label("Motor actual: OpenH264 (software). Los archivos existentes conservan su resolución original.");
+}
+'''
+p.write_text(s)
+p=root/"src/ui/pages.rs";s=p.read_text()
+s=change(s,'    page_title(ui, crate::tr!("nav-explore"));','''    #[cfg(target_os="android")]
+    if !super::mha_native::mha_car(){page_title(ui,crate::tr!("nav-explore"));}
+    #[cfg(not(target_os="android"))]
+    page_title(ui, crate::tr!("nav-explore"));''')
+s=change(s,'    let visible=n.div_ceil(rows).clamp(3,6);\n    let side=((room-8.0*(visible-1) as f32)/visible as f32).max(1.0);\n    let label_h=22.0;','''    // The scroll area's clipped viewport is the real visible page height.
+    // Use height as the hard limit, even when only a few covers are present.
+    let clip=ui.clip_rect().intersect(ui.ctx().content_rect());
+    let label_h=18.0;
+    let heading=if title.is_empty(){0.0}else{22.0};
+    let budget=(clip.height()-heading-12.0).max(1.0);
+    let max_side=((budget-3.0*(rows-1) as f32)/rows as f32-label_h).max(1.0);
+    let home=id.starts_with("mha-")&&!id.starts_with("mha-car");
+    let cols=if home{7.0}else{6.0};
+    let width_side=((room-8.0*(cols-1.0))/cols).max(1.0);
+    let side=max_side.min(width_side);''')
+s=change(s,'fn settings_videos(app: &mut App, ui: &mut Ui) {','fn settings_videos(app: &mut App, ui: &mut Ui) {\n    #[cfg(target_os="android")]\n    super::mha_native::mha_car_quality_settings(ui,app);')
+p.write_text(s)
+p=root/"src/ui/playback.rs";s=p.read_text()
+# The original art request uses the song identifier. Explicitly strip synthetic
+# collection thumbnails before requesting the song's accent and background.
+s=change(s,'        let (key, url) = (track.id.clone(), backend::art_url(track));','''        #[cfg(target_os="android")]
+        let (key,url)={let mut t=track.clone();t.thumbs.retain(|x|!x.url.starts_with("mha-collection:"));(t.id.clone(),backend::art_url(&t))};
+        #[cfg(not(target_os="android"))]
+        let (key, url) = (track.id.clone(), backend::art_url(track));''')
+p.write_text(s)
+p=root/"src/video.rs";s=p.read_text()
+# Reuse a local file handle per decoder thread. Keep the range reader bounded.
+s=change(s,'use std::io::{Read,Seek,SeekFrom};let mut f=std::fs::File::open(path)?;f.seek(SeekFrom::Start(at))?;\n                let remaining=(self.to-at+1).min(1024*1024) as usize;let mut bytes=vec![0;remaining];f.read_exact(&mut bytes)?;buf.extend_from_slice(&bytes);return Ok(true);','''use std::io::{Read,Seek,SeekFrom};
+                thread_local!{static LOCAL:std::cell::RefCell<Option<(String,std::fs::File)>>=const{std::cell::RefCell::new(None)};}
+                let remaining=(self.to-at+1).min(4*1024*1024) as usize;
+                LOCAL.with(|slot|->anyhow::Result<()>{
+                    let mut cached=slot.borrow_mut();
+                    if cached.as_ref().is_none_or(|(name,_)|name!=path){*cached=Some((path.to_owned(),std::fs::File::open(path)?));}
+                    let f=&mut cached.as_mut().unwrap().1;
+                    f.seek(SeekFrom::Start(at))?;
+                    let old=buf.len();buf.resize(old+remaining,0);f.read_exact(&mut buf[old..])?;Ok(())
+                })?;return Ok(true);''')
+# At 720p/1080p software fallback, downsample the RGB conversion for the car.
+# H.264 decoding itself is still software; existing downloaded data is untouched.
+s=change(s,'                let frame = Frame { pts, image: to_image(&yuv, track.colors) };','''                #[cfg(target_os="android")]
+                let image=if MHA_CAR_VIDEO_VISIBLE.load(Ordering::Relaxed){
+                    let (_,h)=yuv.dimensions();let step=if h>540{2}else{1};
+                    scaled_image(&yuv,step,track.colors)
+                }else{to_image(&yuv,track.colors)};
+                #[cfg(not(target_os="android"))]
+                let image=to_image(&yuv,track.colors);
+                let frame = Frame { pts, image };''')
+s+=r'''
+#[cfg(target_os="android")]
+static MHA_CAR_VIDEO_VISIBLE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os="android")]
+pub fn mha_car_video_visible(on:bool){MHA_CAR_VIDEO_VISIBLE.store(on,std::sync::atomic::Ordering::Relaxed);}
+#[cfg(target_os="android")]
+pub fn mha_car_video_busy()->bool{MHA_CAR_VIDEO_VISIBLE.load(std::sync::atomic::Ordering::Relaxed)}
+'''
+# Record actual playback throughput and dropped frames; aggregate once per 5s.
+s=change(s,'        let mut due = None;\n        while frames.front().is_some_and(|f| f.pts <= now) {\n            due = frames.pop_front();\n        }\n        due','''        let mut due = None;
+        #[cfg(target_os="android")]
+        let mut dropped=0u64;
+        while frames.front().is_some_and(|f| f.pts <= now) {
+            #[cfg(target_os="android")]
+            if due.is_some(){dropped+=1;}
+            due = frames.pop_front();
+        }
+        #[cfg(target_os="android")]
+        if due.is_some(){
+            static METRICS:std::sync::Mutex<Option<(std::time::Instant,u64,u64)>>=std::sync::Mutex::new(None);
+            let mut metrics=METRICS.lock().unwrap();
+            let m=metrics.get_or_insert_with(||(std::time::Instant::now(),0,0));
+            m.1+=1;m.2+=dropped;
+            if m.0.elapsed().as_secs()>=5{
+                crate::mha_diag::event("video_perf",&format!("decoder=OpenH264 height={} fps={:.1} dropped_due={} queued={}",self.height,m.1 as f64/m.0.elapsed().as_secs_f64(),m.2,frames.len()));
+                *m=(std::time::Instant::now(),0,0);
+            }
+        }
+        due''')
+p.write_text(s)
+p=root/"src/backend.rs";s=p.read_text()
+s=change(s,'if mha_pair_paused()||mha_purge_busy()||crate::downloads::scanning()||crate::mha_portable::busy(){continue}','if mha_pair_paused()||mha_purge_busy()||crate::downloads::scanning()||crate::mha_portable::busy()||crate::video::mha_car_video_busy(){continue}')
+p.write_text(s)
