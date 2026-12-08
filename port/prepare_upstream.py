@@ -3807,7 +3807,7 @@ pub(super) fn dialog(ctx:&egui::Context){
 
 
 # 0.5.8: authenticated encrypted LAN protocol v2, resumable media, native decoder.
-p=root/"Cargo.toml";s=p.read_text();s=change(s,'\nversion = "0.5.7"\n','\nversion = "0.5.8"\n');s=change(s,'sha2 = "0.10.9"','sha2 = "0.10.9"\nspake2 = "0.4"\nchacha20poly1305 = "0.10"\nhkdf = "0.12"');p.write_text(s)
+p=root/"Cargo.toml";s=p.read_text();s=change(s,'\nversion = "0.5.7"\n','\nversion = "0.5.8"\n');s=change(s,'sha2 = "0.10.9"','sha2 = "0.10.9"\nspake2 = "0.4"');p.write_text(s)
 p=root/"src/downloads.rs";s=p.read_text()
 s+=r'''
 #[cfg(target_os="android")]
@@ -4148,7 +4148,7 @@ pub(super) fn run(path:&str,status:&AudioStatus,shared:&Shared)->anyhow::Result<
                     if pts<now-0.08{return Ok(None)}
                     let l=layout.as_ref().ok_or_else(||anyhow::anyhow!("Sin formato de salida"))?;
                     let mut cap=0;let ptr=AMediaCodec_getOutputBuffer(c.0,i as usize,&mut cap);
-                    anyhow::ensure!(!ptr.is_null()&&info.offset>=0,"Buffer de salida inválido");
+                    anyhow::ensure!(!ptr.is_null()&&info.offset>=0&&(info.offset as usize).checked_add(info.size as usize).is_some_and(|end|end<=cap),"Buffer de salida inválido");
                     let b=std::slice::from_raw_parts(ptr.add(info.offset as usize),info.size as usize);
                     Ok(Some(Frame{pts,image:l.image(b)?}))
                 })();
