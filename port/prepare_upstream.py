@@ -2153,7 +2153,7 @@ p.write_text(s)
 p=root/"src/ui/actions.rs";s=p.read_text()
 s=change(s,'            Action::DownloadMany(target, title, tracks) => {','''            Action::DownloadMany(target, title, tracks) => {
                 #[cfg(target_os="android")]
-                if matches!(&target,Some(Target::Playlist(id)) if !id.starts_with("mha:album:")&&!id.starts_with("mha:artist:")) && !super::mha_native::mha_zip_bypass(){
+                if matches!(&target,Some(Target::Playlist(_) | Target::Album(_))) && !super::mha_native::mha_zip_bypass(){
                     super::mha_native::mha_zip_choice(target,title,tracks);return;
                 }''')
 p.write_text(s)
@@ -2171,14 +2171,15 @@ pub(super) fn mha_zip_dialog(app:&mut App,ctx:&egui::Context){
     if MHA_ZIP_CHOICE.lock().unwrap().is_none(){return}
     let mut pick=0;
     let modal=egui::Modal::new(egui::Id::new("mha-zip-choice")).show(ctx,|ui|{
-        ui.set_min_width(220.0);ui.heading("Descargar lista");
+        ui.set_min_width(220.0);ui.heading("Descargar colección");
         if ui.button("Normal").clicked(){pick=1;}
         if ui.button("ZIP").clicked(){pick=2;}
     });
     if pick==0{if modal.should_close(){MHA_ZIP_CHOICE.lock().unwrap().take();}return}
     let Some((target,title,tracks))=MHA_ZIP_CHOICE.lock().unwrap().take()else{return};
     if pick==2 {
-        if let Some(crate::model::Target::Playlist(id))=&target{
+        if let Some(crate::model::Target::Playlist(id) | crate::model::Target::Album(id))=&target{
+            if let Some(o)=app.opened(id){let _=crate::mha_art::collection_thumbs(id,&o.c.thumbs,&o.c.tracks);}
             if !crate::downloads::mha_zip_begin(id.clone(),title.clone()){app.toast("Ya hay un respaldo ZIP en proceso.".to_owned());return;}
             if let Some(ts)=tracks.as_ref(){
                 if crate::downloads::all_listed(ts){crate::downloads::mha_zip_resolved(id,ts.clone());return;}
@@ -2196,7 +2197,7 @@ pub(super) fn mha_zip_dialog(app:&mut App,ctx:&egui::Context){
 s=change(s,'                "prev"=>app.prev(),"next"=>app.next(),','                "prev"=>app.prev(),"next"=>app.next(),\n                "toggle"=>app.toggle(),')
 p.write_text(s)
 p=root/"src/backend.rs";s=p.read_text()
-s=change(s,'            if let Err(e)=crate::mha_library::register(id,&title,mha_original,Vec::new())','            crate::downloads::mha_zip_resolved(id,mha_original.clone());\n            if let Err(e)=crate::mha_library::register(id,&title,mha_original,Vec::new())')
+s=change(s,'        if let Some(Target::Playlist(id))=&target {\n            if let Err(e)=crate::mha_library::register(id,&title,mha_original,Vec::new())','        if let Some(Target::Album(id))=&target {crate::downloads::mha_zip_resolved(id,mha_original.clone());}\n        if let Some(Target::Playlist(id))=&target {\n            crate::downloads::mha_zip_resolved(id,mha_original.clone());\n            if let Err(e)=crate::mha_library::register(id,&title,mha_original,Vec::new())')
 p.write_text(s)
 p=root/"src/downloads.rs";s=p.read_text()
 s+=r'''
@@ -2243,20 +2244,22 @@ fn mha_zip_entry(path:&std::path::Path,name:String)->serde_json::Value{serde_jso
 #[cfg(target_os="android")]
 pub fn mha_zip_resolved(id:&str,tracks:Vec<crate::model::Track>){
     let title={let mut w=MHA_ZIP_WAIT.lock().unwrap();if !w.as_ref().is_some_and(|x|x.0==id){return}w.take().unwrap().1};
+    let collection_id=id.to_owned();
     std::thread::spawn(move||{
         if tracks.is_empty(){mha_zip_finish_error("La lista está vacía.");return}
         let began=std::time::Instant::now();
         loop{
             if crate::data_dir().join("mha-zip-cancel").exists(){mha_zip_finish_error("ZIP cancelado");return}
-            let mut entries=Vec::new();
-            for (i,t) in tracks.iter().enumerate(){
-                if let Some(p)=file_for(t).filter(|p|p.is_file()){
-                    let name=p.file_name().unwrap_or_default().to_string_lossy();
-                    entries.push(mha_zip_entry(&p,format!("{:05}-{}",i+1,name)));
+            let ready=tracks.iter().filter(|t|file_for(t).is_some_and(|p|p.is_file())).count();
+            if ready==tracks.len(){
+                mha_zip_write_status("Preparando portadas, letras e información…");
+                match mha_zip_collection(&collection_id,&title,&tracks){
+                    Ok(entries)=>mha_zip_manifest(title,entries,None),
+                    Err(e)=>mha_zip_finish_error(&format!("No se pudo preparar ZIP: {e}")),
                 }
+                return
             }
-            if entries.len()==tracks.len(){mha_zip_manifest(title,entries,None);return}
-            mha_zip_write_status(&format!("ZIP: {}/{} canciones disponibles",entries.len(),tracks.len()));
+            mha_zip_write_status(&format!("ZIP: {}/{} canciones disponibles",ready,tracks.len()));
             if began.elapsed()>std::time::Duration::from_secs(86400){mha_zip_finish_error("ZIP incompleto: faltan canciones. Reintenta las descargas.");return}
             std::thread::sleep(std::time::Duration::from_secs(3));
         }
@@ -4163,3 +4166,154 @@ pub(super) fn run(path:&str,status:&AudioStatus,shared:&Shared)->anyhow::Result<
 }
 ''')
 p=root/"src/ui/mha_native.rs";s=p.read_text();s=change(s,'Motor actual: OpenH264 (software). Los archivos existentes conservan su resolución original.','Videos offline: MediaCodec si el dispositivo admite salida compatible; OpenH264 como respaldo. Los archivos existentes conservan su resolución.');p.write_text(s)
+
+# Music Mha 0.5.9: named, portable collection ZIPs, with original audio and sidecars.
+p=root/"Cargo.toml";s=p.read_text();s=change(s,'\nversion = "0.5.8"\n','\nversion = "0.5.9"\n');p.write_text(s)
+p=root/"src/ui/pages.rs";s=p.read_text()
+a=s.index('fn mha_local_collection(');b=s.index('\n#[cfg(target_os="android")]',a)
+t=s[a:b]
+anchor='    find_field(ui,&mut app.find,&mut app.selection,&app.page,&p.tracks);'
+t=change(t,anchor,'''    if ui.add_enabled(n>0,egui::Button::new("Exportar ZIP con letras y portadas")).clicked(){
+        if crate::downloads::mha_zip_begin(id.to_owned(),p.title.clone()){
+            let _=crate::mha_art::collection_thumbs(id,&p.thumbs,&p.tracks);
+            if crate::downloads::all_listed(&p.tracks){
+                crate::downloads::mha_zip_resolved(id,p.tracks.clone());
+            }else{
+                // Wait for the existing download pipeline; the ZIP dialog also offers normal mode.
+                crate::downloads::mha_zip_cancel();
+                app.actions.push(Action::DownloadMany(Some(Target::Playlist(id.to_owned())),p.title.clone(),Some(p.tracks.clone())));
+            }
+        }
+    }
+    if crate::downloads::mha_zip_busy(){ui.label(crate::downloads::mha_zip_status());}
+'''+anchor)
+s=s[:a]+t+s[b:];p.write_text(s)
+p=root/"src/mha_art.rs";s=p.read_text()
+s+=r'''
+#[cfg(target_os="android")]
+pub fn mha_zip_cover(id:&str,tracks:&[Track])->Option<PathBuf>{
+    // Prefer a saved original cover, then existing artwork identity and finally a mosaic.
+    let downloaded=format!("mha:download:{id}");
+    for key in [id,downloaded.as_str()]{
+        let p=file(&format!("collection:{key}"));
+        if p.is_file(){return Some(p)}
+    }
+    let _=collection_thumbs(id,&[],tracks);
+    let key=collection_key(id);
+    let p=file(&key);
+    if !p.is_file(){ensure_mosaic(id);}
+    if p.is_file(){Some(p)}else{None}
+}
+'''
+p.write_text(s)
+p=root/"src/downloads.rs";s=p.read_text()
+s+=r'''
+#[cfg(target_os="android")]
+fn mha_zip_component(name:&str,fallback:&str)->String{
+    let mut out=String::new();
+    for ch in name.chars(){
+        let ch=if ch.is_control()||matches!(ch,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|'){'_'}else{ch};
+        if out.len()+ch.len_utf8()>110{break}
+        out.push(ch);
+    }
+    let mut out=out.trim().trim_end_matches('.').trim().to_owned();
+    if out.is_empty()||out=="."||out==".."{out=fallback.to_owned();}
+    let first=out.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    if matches!(first.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9"){out.insert(0,'_');}
+    out
+}
+#[cfg(target_os="android")]
+fn mha_zip_add(entries:&mut Vec<serde_json::Value>,names:&mut std::collections::HashSet<String>,path:&Path,name:String){
+    if path.is_file()&&names.insert(name.to_lowercase()){entries.push(mha_zip_entry(path,name));}
+}
+#[cfg(target_os="android")]
+fn mha_zip_collection(id:&str,title:&str,tracks:&[Track])->anyhow::Result<Vec<serde_json::Value>>{
+    use std::collections::{HashMap,HashSet};
+    let stage=crate::data_dir().join("mha-zip-staging");
+    if stage.exists(){std::fs::remove_dir_all(&stage)?;}
+    std::fs::create_dir_all(&stage)?;
+    let mut entries=Vec::new();let mut names=HashSet::new();let mut stems=HashSet::new();
+    let mut ordered=Vec::new();let mut paths:HashMap<String,String>=HashMap::new();
+    let mut index:HashMap<String,Entry>=HashMap::new();
+    let mut playlist=String::from("#EXTM3U\n");
+    let mut missing_lyrics=0usize;let mut missing_art=0usize;
+    for (i,t) in tracks.iter().enumerate(){
+        anyhow::ensure!(!crate::data_dir().join("mha-zip-cancel").exists(),"Cancelado");
+        if let Some(prior)=paths.get(&t.id){
+            playlist.push_str(prior);playlist.push('\n');
+            ordered.push(serde_json::json!({"track":t,"audio":prior,"repeated":true}));
+            continue
+        }
+        let audio=file_for(t).filter(|p|p.is_file()).ok_or_else(||anyhow::anyhow!("Audio no disponible: {}",t.title))?;
+        let artist=mha_zip_component(&t.artist_line(),"Artista desconocido");
+        let album=mha_zip_component(t.album.as_ref().map(|a|a.name.as_str()).unwrap_or(""),"Sin álbum");
+        let song=mha_zip_component(&t.title,"Canción sin título");
+        let base=format!("{artist}/{album}/{song}");
+        let mut stem=base.clone();let mut n=2;
+        while !stems.insert(stem.to_lowercase()){stem=format!("{base} ({n})");n+=1;}
+        let ext=audio.extension().and_then(|x|x.to_str()).filter(|x|!x.is_empty()&&x.len()<=8&&x.chars().all(|c|c.is_ascii_alphanumeric())).unwrap_or("audio").to_ascii_lowercase();
+        let rel=format!("{stem}.{ext}");
+        mha_zip_add(&mut entries,&mut names,&audio,rel.clone());
+        paths.insert(t.id.clone(),rel.clone());playlist.push_str(&rel);playlist.push('\n');
+        // Keep the current audio format and a relative native library index for future scans.
+        let mut entry=STATE.read().unwrap().index.get(&t.id).cloned().unwrap_or_else(||Entry{path:audio.clone(),duration_ms:t.duration.map(|n|n as u64*1000).unwrap_or(0),loudness_db:None,stands_for:None,videos:Vec::new(),song:None,track:Some(t.clone()),list:None});
+        entry.path=std::path::PathBuf::from(&rel);entry.track=Some(t.clone());
+        index.insert(t.id.clone(),entry);
+        let lyrics=mha_lan_lyrics(&t.id).filter(|p|p.is_file());
+        let lyric_rel=lyrics.as_ref().map(|p|{
+            let name=format!("{stem}.letra.json");
+            mha_zip_add(&mut entries,&mut names,p,name.clone());
+            if let Some(f)=p.file_name(){mha_zip_add(&mut entries,&mut names,p,format!(".music-mha/lyrics/{}",f.to_string_lossy()));}
+            // The native JSON preserves timestamps and all available lyric sources.
+            name
+        });
+        if lyric_rel.is_none(){missing_lyrics+=1;}
+        let art=crate::mha_art::track_file(&t.id);
+        if !art.is_file(){if let Some(raw)=cover(&t.id){crate::mha_art::save(&t.id,&t.thumbs,&raw);}}
+        let art=crate::mha_art::track_file(&t.id);
+        let art_rel=if art.is_file(){
+            let name=format!("{stem}.portada.png");
+            mha_zip_add(&mut entries,&mut names,&art,name.clone());
+            if let Some(f)=art.file_name(){mha_zip_add(&mut entries,&mut names,&art,format!(".music-mha/covers/{}",f.to_string_lossy()));}
+            Some(name)
+        }else{missing_art+=1;None};
+        let video=crate::video::mha_lan_video(t).filter(|(_,p,_)|p.is_file()).map(|(v,p,m)|{
+            let name=format!("{stem}.video.mp4");
+            mha_zip_add(&mut entries,&mut names,&p,name.clone());
+            serde_json::json!({"path":name,"track":v,"metadata":m,"note":"Video original guardado; el audio se exporta por separado."})
+        });
+        let item=serde_json::json!({"track":t,"audio":rel,"lyrics":lyric_rel,"cover":art_rel,"video":video});
+        let meta=stage.join(format!("track-{i}.json"));
+        std::fs::write(&meta,serde_json::to_vec_pretty(&item)?)?;
+        mha_zip_add(&mut entries,&mut names,&meta,format!("{stem}.info.json"));
+        ordered.push(item);
+        if i%20==0{mha_zip_write_status(&format!("ZIP: preparando datos {}/{}",i+1,tracks.len()));}
+    }
+    let cover=crate::mha_art::mha_zip_cover(id,tracks);
+    if let Some(ref art)=cover{
+        mha_zip_add(&mut entries,&mut names,art,"portada.png".to_owned());
+        if let Some(f)=art.file_name(){mha_zip_add(&mut entries,&mut names,art,format!(".music-mha/covers/{}",f.to_string_lossy()));}
+    }
+    let kind=if id.starts_with("mha:artist:"){"artista"}else if id.starts_with("mha:album:"){"album"}else{"coleccion"};
+    let manifest=serde_json::json!({"schema":1,"application":"Music Mha","collection":{"id":id,"title":title,"type":kind,"cover":cover.as_ref().map(|_|"portada.png")},"tracks":ordered,"missing_lyrics":missing_lyrics,"missing_track_art":missing_art});
+    let manifest_file=stage.join("collection.json");std::fs::write(&manifest_file,serde_json::to_vec_pretty(&manifest)?)?;
+    mha_zip_add(&mut entries,&mut names,&manifest_file,"coleccion.json".to_owned());
+    let playlist_file=stage.join("playlist.m3u8");std::fs::write(&playlist_file,playlist)?;
+    mha_zip_add(&mut entries,&mut names,&playlist_file,"lista.m3u8".to_owned());
+    // A scoped native index, not the user's entire library, history or unrelated favorites.
+    let mut library=crate::mha_library::Library::default();
+    if kind=="coleccion"{
+        let saved=crate::mha_library::list_by_id(id).or_else(||crate::mha_library::list_by_id(&format!("mha:download:{id}")));
+        let p=saved.unwrap_or_else(||crate::mha_library::Playlist{id:format!("mha:export:{:x}",<sha2::Sha256 as sha2::Digest>::digest(id.as_bytes())),title:title.to_owned(),tracks:tracks.to_vec(),thumbs:Vec::new(),source:None});
+        library.lists.push(p);
+    }
+    let backup=stage.join("native-library.json");
+    std::fs::write(&backup,serde_json::to_vec(&serde_json::json!({"schema":1,"index":index,"library":library,"history":[],"listening":null}))?)?;
+    mha_zip_add(&mut entries,&mut names,&backup,".music-mha-library.json".to_owned());
+    let summary=stage.join("README.txt");
+    std::fs::write(&summary,format!("Music Mha\nColección: {title}\nCanciones: {}\nSin letra disponible: {missing_lyrics}\nSin portada individual disponible: {missing_art}\nLos archivos de audio conservan su formato. lista.m3u8 conserva el orden. Las letras JSON conservan las fuentes y tiempos originales. Los videos guardados se incluyen por separado cuando existen.\n",tracks.len()))?;
+    mha_zip_add(&mut entries,&mut names,&summary,"LEEME.txt".to_owned());
+    Ok(entries)
+}
+'''
+p.write_text(s)
