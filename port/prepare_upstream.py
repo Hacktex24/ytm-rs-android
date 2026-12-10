@@ -4317,3 +4317,48 @@ fn mha_zip_collection(id:&str,title:&str,tracks:&[Track])->anyhow::Result<Vec<se
 }
 '''
 p.write_text(s)
+
+# Music Mha 0.5.10: durable local playback checkpoint for dashboard resume.
+p=root/"Cargo.toml";s=p.read_text();s=change(s,'\nversion = "0.5.9"\n','\nversion = "0.5.10"\n');p.write_text(s)
+p=root/"src/ui/mod.rs";s=p.read_text()
+s=change(s,'''        if let Some(s) = get(SESSION_KEY).filter(|_| std::env::var_os("YTM_SMOKE").is_none()) {
+            app.restore_session(&s);
+        }''','''        let saved_session = get(SESSION_KEY);
+        #[cfg(target_os="android")]
+        let saved_session = std::fs::read_to_string(crate::data_dir().join("mha-playback-checkpoint.json"))
+            .ok().filter(|s|serde_json::from_str::<Session>(s).is_ok()).or(saved_session);
+        if let Some(s) = saved_session.filter(|_| std::env::var_os("YTM_SMOKE").is_none()) {
+            app.restore_session(&s);
+        }''')
+p.write_text(s)
+p=root/"src/ui/mha_native.rs";s=p.read_text()
+s=change(s,'pub(super) fn tick(app:&mut App,ctx:&egui::Context){','''pub(super) fn tick(app:&mut App,ctx:&egui::Context){
+    // Store the existing upstream session format, not a second playback queue.
+    // Checkpoint on the next tick after a state/track change, otherwise every 5 s.
+    let cp_id=egui::Id::new("mha-playback-checkpoint");
+    let cp_now=Instant::now();
+    let cp_state=(app.generation,app.playing(),app.buffering,app.ended);
+    let cp_prev=ctx.data(|d|d.get_temp::<(Instant,(u64,bool,bool,bool))>(cp_id));
+    if cp_prev.is_none_or(|(at,state)|state!=cp_state||cp_now.duration_since(at)>=Duration::from_secs(5)){
+        ctx.data_mut(|d|d.insert_temp(cp_id,(cp_now,cp_state)));
+        let base=crate::data_dir();
+        if let Some(session)=app.session_json(){
+            let tmp=base.join("mha-playback-checkpoint.tmp");
+            if std::fs::write(&tmp,session).is_ok(){let _=std::fs::rename(tmp,base.join("mha-playback-checkpoint.json"));}
+        }else{
+            let _=std::fs::remove_file(base.join("mha-playback-checkpoint.json"));
+        }
+    }''')
+p.write_text(s)
+# A paired, identically signed launcher may browse the platform media service.
+# Notification access remains the compatible path for independently signed APKs.
+p=root/"mha-native"/"MhaMediaService.java"
+if not p.is_file():
+    candidates=list((root/"mha-native").rglob("MhaMediaService.java"))
+    if len(candidates)!=1: raise RuntimeError("Media service source not found")
+    p=candidates[0]
+s=p.read_text()
+s=change(s,'        if(uid==android.os.Process.myUid()||uid==1000)return true;','''        if(uid==android.os.Process.myUid()||uid==1000)return true;
+        if(pkg.equals("com.hacktex.mhacar")||pkg.equals("com.hacktex.mhacar.debug"))
+            return getPackageManager().checkSignatures(uid,android.os.Process.myUid())==android.content.pm.PackageManager.SIGNATURE_MATCH;''')
+p.write_text(s)
