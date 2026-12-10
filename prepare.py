@@ -268,3 +268,153 @@ for i,line in enumerate((here/'fiesta_frames.b64').read_text().splitlines()):
 assert len(list((assets/'mha').glob('fiesta_[0-9][0-9].webp')))==16
 (j/'MhaGpsFilter.java').write_text((here/'MhaGpsFilter.java').read_text())
 print('Mha CarOS 0.2 overlay prepared')
+
+# Mha CarOS 0.3: background media connection, offline-first Mexico map and scheduled commute.
+s=read('Main.java')
+s=rep(s,'        if (mediaWatcher != null) mediaWatcher.start();','''        if (mediaWatcher != null) mediaWatcher.start();
+        mhaMusicStartup();''')
+s=rep(s,'            lastFixAny = lastFix;','''            lastFixAny = lastFix;
+            mhaOfflineMapTick(l);
+            mhaCommuteTick(l);''')
+# Force the integrated navigation search to stay accessible even on existing installs.
+s=rep(s,'        migrateOrSetup();','''        migrateOrSetup();
+        prefs.edit().putString("nav_app","internal").putBoolean("map_live",true).apply();''')
+s=rep(s,'        row.addView(mhaBrand);','        row.addView(mhaBrand);') if '        row.addView(mhaBrand);' in s else s
+# Independently display GPS speed in the launcher top row, no map or network dependency.
+s=rep(s,'row.addView(mhaBrand);','''row.addView(mhaBrand);
+        mhaHomeSpeed=tv("— km/h",16,TEXT,true);mhaHomeSpeed.setPadding((int)(12*s),0,0,0);row.addView(mhaHomeSpeed);mhaUpdateSpeed();''')
+s=rep(s,'    private void mhaUpdateSpeed(){','''    private void mhaUpdateSpeed(){
+        boolean valid=lastOk&&lastFix>0&&SystemClock.elapsedRealtime()-lastFix<6000;
+        if(mhaHomeSpeed!=null)mhaHomeSpeed.setText(valid?Math.round(lastKmh)+" km/h":"— km/h");''')
+# Preserve good speed readings independently of whether the coordinate smoother accepts a fix.
+s=rep(s,'                if(fix==null)return;','''                if(fix==null){
+                    if(l.hasSpeed()&&l.getSpeed()>=0&&l.hasAccuracy()&&l.getAccuracy()<=65){
+                        lastFix=now;lastFixAny=now;setGps(true,l.getSpeed()*3.6f);
+                    }
+                    return;
+                }''')
+s=rep(s,'        row(c,"Abrir Music Mha","Reproductor independiente",null,()->openMusicApp());','''        toggle(c,"Reanudar música al arrancar","Conecta con la sesión de Music Mha sin abrir su pantalla",prefs.getBoolean("mha_auto_music",true),i->{
+            prefs.edit().putBoolean("mha_auto_music",i==1).apply();mhaMusicTried=false;if(i==1)mhaMusicStartup();showSettings(C_MUSIC);
+        });
+        row(c,"Abrir Music Mha","Solo si deseas abrir el reproductor o iniciar su motor",null,()->openMusicApp());''')
+s=rep(s,'        row(off,"Caché automática","Hasta 256 MB de áreas visualizadas",null,null);','''        row(off,"Caché automática","Hasta 256 MB de áreas visualizadas",null,null);
+        toggle(off,"Descargar México automáticamente","Mapa de ~686 MB; solo Wi-Fi sin medición, conserva el mapa local",prefs.getBoolean("mha_auto_map",true),i->{prefs.edit().putBoolean("mha_auto_map",i==1).apply();mhaMapAttempt=0;showSettings(C_MAP);});
+        LinearLayout nav=section(body,"Navegación y viajes habituales");
+        row(nav,"Buscar lugar y navegar","Ruta integrada, instrucciones y llegada estimada",null,()->{mhaHome(true);openNavSearch();});
+        row(nav,"Configurar Casa y Trabajo","Selecciona destinos guardados en el buscador",null,()->{mhaHome(true);openNavSearch();});
+        toggle(nav,"Viajes automáticos","Solo al recibir GPS reciente y si no hay otra ruta activa",prefs.getBoolean("mha_commute",false),i->{prefs.edit().putBoolean("mha_commute",i==1).apply();showSettings(C_MAP);});
+        toggle(nav,"Solo lunes a viernes","Desactívalo para incluir sábado y domingo",prefs.getBoolean("mha_commute_weekdays",true),i->{prefs.edit().putBoolean("mha_commute_weekdays",i==1).apply();showSettings(C_MAP);});
+        row(nav,"Ida al trabajo",mhaWindowText("work"),null,()->mhaTime("work",true));
+        row(nav,"Regreso a casa",mhaWindowText("home"),null,()->mhaTime("home",true));
+        toggle(nav,"Voz de navegación","Indicaciones habladas",prefs.getBoolean("nav_voice",true),i->{prefs.edit().putBoolean("nav_voice",i==1).apply();showSettings(C_MAP);});
+        toggle(nav,"Tráfico e incidentes en vivo","Necesita internet y clave TomTom; sin red usa ETA aproximada",prefs.getBoolean("map_traffic",false),i->{prefs.edit().putBoolean("map_traffic",i==1).putBoolean("nav_incidents",i==1).apply();LiveMapView.clearTrafficCache();if(liveMap!=null)liveMap.invalidate();showSettings(C_MAP);});
+        row(nav,"Clave API TomTom","Opcional; se guarda solo en este dispositivo",prefs.getString("tomtom_key","").trim().isEmpty()?"Sin clave":"Configurada",edit("tomtom_key","Clave API TomTom",""));''')
+s=s[:s.rfind('}')]+r'''
+    private TextView mhaHomeSpeed;
+    private boolean mhaMusicTried,mhaMusicPolling;
+    private long mhaMusicDeadline,mhaMapAttempt,mhaCommuteAttempt;
+    private boolean mhaCommutePending;
+    private void mhaMusicStartup(){
+        if(mhaMusicTried||mhaMusicPolling||!prefs.getBoolean("mha_auto_music",true))return;
+        mhaMusicPolling=true;mhaMusicDeadline=SystemClock.elapsedRealtime()+45000;
+        h.post(mhaMusicProbe);
+    }
+    private final Runnable mhaMusicProbe=new Runnable(){public void run(){
+        if(!resumed||!prefs.getBoolean("mha_auto_music",true)){mhaMusicPolling=false;return;}
+        if(mediaWatcher!=null&&mediaWatcher.resumeMha()){mhaMusicTried=true;mhaMusicPolling=false;return;}
+        if(SystemClock.elapsedRealtime()<mhaMusicDeadline){h.postDelayed(this,1500);return;}
+        mhaMusicPolling=false;
+    }};
+    private void mhaOfflineMapTick(Location l){
+        if(!prefs.getBoolean("mha_auto_map",true)||MapDownload.running||MapDownload.paused(this))return;
+        if(!prefs.getString("map_file","").isEmpty()&&LiveMapView.fileMap!=null)return;
+        if(l.getLatitude()<14||l.getLatitude()>33||l.getLongitude()<-119||l.getLongitude()>-86)return;
+        long now=SystemClock.elapsedRealtime();
+        if(mhaMapAttempt!=0&&now-mhaMapAttempt<300000)return;
+        mhaMapAttempt=now;
+        try{
+            android.net.ConnectivityManager cm=(android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+            android.net.NetworkCapabilities nc=cm.getNetworkCapabilities(cm.getActiveNetwork());
+            if(nc==null||!nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                ||!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                ||!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED))return;
+            if(getFilesDir().getUsableSpace()<1500L*1024*1024)return;
+            MapDownload.start(this,"north-america/mexico.map","México");
+        }catch(Exception ex){android.util.Log.w("MhaCarOS","Auto map",ex);}
+    }
+    private String mhaMinute(int m){return String.format(Locale.US,"%02d:%02d",m/60,m%60);}
+    private String mhaWindowText(String key){
+        int a=prefs.getInt("mha_"+key+"_start",-1),b=prefs.getInt("mha_"+key+"_end",-1);
+        return a<0||b<0?"Sin horario":mhaMinute(a)+" – "+mhaMinute(b);
+    }
+    private void mhaTime(final String key,final boolean start){
+        String pref="mha_"+key+(start?"_start":"_end");int value=prefs.getInt(pref,-1);
+        java.util.Calendar c=java.util.Calendar.getInstance();if(value<0)value=c.get(java.util.Calendar.HOUR_OF_DAY)*60+c.get(java.util.Calendar.MINUTE);
+        new android.app.TimePickerDialog(this,(v,hour,minute)->{
+            prefs.edit().putInt(pref,hour*60+minute).apply();
+            if(start)mhaTime(key,false);else showSettings(C_MAP);
+        },value/60,value%60,true).show();
+    }
+    private void mhaCommuteTick(Location l){
+        if(!resumed||!prefs.getBoolean("mha_commute",false)||Nav.active!=null||mhaCommutePending||!pendingStops.isEmpty())return;
+        if(l.hasAccuracy()&&l.getAccuracy()>65)return;
+        long now=SystemClock.elapsedRealtime();
+        if(mhaCommuteAttempt!=0&&now-mhaCommuteAttempt<60000)return;
+        java.util.Calendar c=java.util.Calendar.getInstance();
+        int minute=c.get(java.util.Calendar.HOUR_OF_DAY)*60+c.get(java.util.Calendar.MINUTE);
+        for(String key:new String[]{"work","home"}){
+            int a=prefs.getInt("mha_"+key+"_start",-1),b=prefs.getInt("mha_"+key+"_end",-1);
+            if(a<0||b<0||a==b)continue;
+            boolean within=a<b?minute>=a&&minute<b:minute>=a||minute<b;
+            if(!within)continue;
+            java.util.Calendar tripDay=(java.util.Calendar)c.clone();
+            if(a>b&&minute<b)tripDay.add(java.util.Calendar.DATE,-1);
+            int day=tripDay.get(java.util.Calendar.DAY_OF_WEEK);
+            if(prefs.getBoolean("mha_commute_weekdays",true)&&(day==java.util.Calendar.SATURDAY||day==java.util.Calendar.SUNDAY))continue;
+            String date=new SimpleDateFormat("yyyy-MM-dd",Locale.US).format(tripDay.getTime());
+            if(date.equals(prefs.getString("mha_trip_done_"+key,"")))continue;
+            Nav.Place dest=Nav.savedPlace(this,"nav_"+key);if(dest==null)continue;
+            float[] d=new float[1];Location.distanceBetween(l.getLatitude(),l.getLongitude(),dest.lat,dest.lon,d);
+            if(d[0]<350){prefs.edit().putString("mha_trip_done_"+key,date).apply();continue;}
+            final String k=key;
+            mhaCommutePending=true;mhaCommuteAttempt=now;
+            java.util.List<Nav.Place> stops=new java.util.ArrayList<>();stops.add(dest);
+            Nav.fetchRoutes(this,l.getLatitude(),l.getLongitude(),stops,false,(routes,error)->{
+                mhaCommutePending=false;
+                if(isFinishing()||!resumed||Nav.active!=null||!pendingStops.isEmpty()||!prefs.getBoolean("mha_commute",false))return;
+                if(routes==null||routes.isEmpty())return;
+                prefs.edit().putString("mha_trip_done_"+k,date).apply();
+                mhaHome(true);activateChosenRoute(routes.get(0));
+            });
+            break;
+        }
+    }
+'''+'\n}\n'
+# Correct the map search visibility even when the map is expanded.
+save('Main.java',s)
+s=read('MediaWatcher.java')
+s=s[:s.rfind('}')]+'''
+    boolean resumeMha(){
+        MediaController m=current;
+        if(m==null)return false;
+        try{
+            PlaybackState st=m.getPlaybackState();
+            if(st==null)return false;
+            int state=st.getState();
+            if(state==PlaybackState.STATE_PLAYING||state==PlaybackState.STATE_BUFFERING||state==PlaybackState.STATE_CONNECTING)return true;
+            MediaMetadata md=m.getMetadata();
+            if(md==null||md.getString(MediaMetadata.METADATA_KEY_TITLE)==null)return false;
+            if((st.getActions()&PlaybackState.ACTION_PLAY)==0)return false;
+            m.getTransportControls().play();return true;
+        }catch(Exception ex){return false;}
+    }
+}\n'''
+save('MediaWatcher.java',s)
+s=read('Net.java')
+s=rep(s,'"routing.openstreetmap.de"','"routing.openstreetmap.de","api.tomtom.com"')
+save('Net.java',s)
+# Regional download must never downgrade HTTPS. Keep connection redirects disabled.
+s=read('MapDownload.java')
+s=method(s,'private static byte[] fetch(String rel) throws Exception','        return Net.get("https://" + BASE + rel, 15000);')
+save('MapDownload.java',s)
+p=root/'app/build.gradle';s=p.read_text();s=rep(s,"versionName '0.2.0'","versionName '0.3.0'");s=rep(s,"versionCode 2","versionCode 3");p.write_text(s)
