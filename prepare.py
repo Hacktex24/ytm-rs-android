@@ -316,7 +316,7 @@ s=s[:s.rfind('}')]+r'''
     private boolean mhaCommutePending;
     private void mhaMusicStartup(){
         if(mhaMusicTried||mhaMusicPolling||!prefs.getBoolean("mha_auto_music",true))return;
-        mhaMusicPolling=true;mhaMusicDeadline=SystemClock.elapsedRealtime()+45000;
+        mhaMusicPolling=true;mhaMusicDeadline=SystemClock.elapsedRealtime()+4500;
         h.post(mhaMusicProbe);
     }
     private final Runnable mhaMusicProbe=new Runnable(){public void run(){
@@ -324,9 +324,37 @@ s=s[:s.rfind('}')]+r'''
         if(mediaWatcher!=null&&mediaWatcher.resumeMha()){mhaMusicTried=true;mhaMusicPolling=false;return;}
         if(SystemClock.elapsedRealtime()<mhaMusicDeadline){h.postDelayed(this,1500);return;}
         mhaMusicPolling=false;
+        // If no live session exists, initialize the paired Rust engine once.
+        // CarOS must be the chosen home app so the music task can return here.
+        mhaMusicTried=true;
+        if(!Modern.notificationAccess(Main.this)){toast("Activa el acceso a notificaciones para controlar Music Mha.");return;}
+        try{
+            android.content.pm.ResolveInfo home=getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),PackageManager.MATCH_DEFAULT_ONLY);
+            if(home==null||home.activityInfo==null||!getPackageName().equals(home.activityInfo.packageName)){
+                toast("Selecciona Mha CarOS como Inicio predeterminado.");return;
+            }
+        }catch(Exception e){return;}
+        for(String pkg:new String[]{"com.hacktex.ytmrs.port","com.hacktex.ytmrs.port.debug"}){
+            try{
+                Intent i=new Intent("com.hacktex.ytmrs.port.CAR_RESUME");
+                i.setClassName(pkg,"com.hacktex.ytmrs.port.MhaActivity");
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                startActivity(i);return;
+            }catch(Exception ignored){}
+        }
+        toast("Instala Music Mha compatible.");
     }};
+    private boolean mhaUnmeteredWifi(){
+        try{
+            android.net.ConnectivityManager cm=(android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+            android.net.NetworkCapabilities nc=cm.getNetworkCapabilities(cm.getActiveNetwork());
+            return nc!=null&&nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                &&nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                &&nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        }catch(Exception e){return false;}
+    }
     private void mhaOfflineMapTick(Location l){
-        if(!prefs.getBoolean("mha_auto_map",true)||MapDownload.running||MapDownload.paused(this))return;
+        if(!prefs.getBoolean("mha_auto_map",true)||MapDownload.running||prefs.getBoolean("map_dl_user_paused",false))return;
         if(!prefs.getString("map_file","").isEmpty()&&LiveMapView.fileMap!=null)return;
         if(l.getLatitude()<14||l.getLatitude()>33||l.getLongitude()<-119||l.getLongitude()>-86)return;
         long now=SystemClock.elapsedRealtime();
@@ -338,6 +366,7 @@ s=s[:s.rfind('}')]+r'''
             if(nc==null||!nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
                 ||!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                 ||!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED))return;
+            if(MapDownload.paused(this)){MapDownload.resume(this);return;}
             if(getFilesDir().getUsableSpace()<1500L*1024*1024)return;
             MapDownload.start(this,"north-america/mexico.map","México");
         }catch(Exception ex){android.util.Log.w("MhaCarOS","Auto map",ex);}
@@ -418,3 +447,26 @@ s=read('MapDownload.java')
 s=method(s,'private static byte[] fetch(String rel) throws Exception','        return Net.get("https://" + BASE + rel, 15000);')
 save('MapDownload.java',s)
 p=root/'app/build.gradle';s=p.read_text();s=rep(s,"versionName '0.2.0'","versionName '0.3.0'");s=rep(s,"versionCode 2","versionCode 3");p.write_text(s)
+
+# 0.3.1: complete the paired cold-start path, separate online routing from
+# tile failures, avoid requests without connectivity and respect Wi-Fi resume.
+s=read('Main.java')
+s=rep(s,'if (!isFinishing()) MapDownload.resume(Main.this);','if (!isFinishing() && mhaUnmeteredWifi()) MapDownload.resume(Main.this);')
+s=rep(s,'            navEtaTv.setText(eta);','''            if(!"tomtom".equals(r.source))eta+=" · sin tráfico en vivo";
+            navEtaTv.setText(eta);''')
+s=s.replace('Mha CarOS 0.2.0','Mha CarOS 0.3.1')
+save('Main.java',s)
+s=read('Nav.java')
+s=rep(s,'boolean offlineMode = !hasNetwork(app) || LiveMapView.isOffline();','boolean offlineMode = !hasNetwork(app);')
+save('Nav.java',s)
+s=read('LiveMapView.java')
+s=rep(s,'                        if (b == null) {\n                            String tpl = layer == 1 ? LABELS[pv] : URLS[pv];','                        if (b == null && Nav.hasNetwork(getContext())) {\n                            String tpl = layer == 1 ? LABELS[pv] : URLS[pv];')
+save('LiveMapView.java',s)
+p=root/'app/src/main/AndroidManifest.xml';s=p.read_text()
+s=rep(s,'    <application android:allowBackup=', '''    <queries>
+        <package android:name="com.hacktex.ytmrs.port"/>
+        <package android:name="com.hacktex.ytmrs.port.debug"/>
+    </queries>
+    <application android:allowBackup=''')
+p.write_text(s)
+p=root/'app/build.gradle';s=p.read_text();s=rep(s,"versionName '0.3.0'","versionName '0.3.1'");s=rep(s,"versionCode 3","versionCode 4");p.write_text(s)
