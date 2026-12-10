@@ -4362,3 +4362,57 @@ s=change(s,'        if(uid==android.os.Process.myUid()||uid==1000)return true;',
         if(pkg.equals("com.hacktex.mhacar")||pkg.equals("com.hacktex.mhacar.debug"))
             return getPackageManager().checkSignatures(uid,android.os.Process.myUid())==android.content.pm.PackageManager.SIGNATURE_MATCH;''')
 p.write_text(s)
+
+# Music Mha 0.5.11: paired dashboard startup using the existing playback checkpoint.
+# A cold NativeActivity must initialize the Rust engine before its existing media
+# foreground service can take over. Return the task to the home launcher after
+# fresh state is available; never loop or resume an unrelated session.
+p=root/"Cargo.toml";s=p.read_text();s=change(s,'\nversion = "0.5.10"\n','\nversion = "0.5.11"\n');p.write_text(s)
+p=root/"mha-native/MhaActivity.java";s=p.read_text()
+s=change(s,'    private void handleLaunch(Intent i){','''    private boolean mhaCarResumePending=false,mhaCarPlaySent=false;
+    private long mhaCarDeadline=0,mhaCarRequested=0;
+    private boolean mhaCarHome(){
+        try{
+            Intent home=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            android.content.pm.ResolveInfo info=getPackageManager().resolveActivity(home,android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            String pkg=info==null||info.activityInfo==null?"":info.activityInfo.packageName;
+            return "com.hacktex.mhacar".equals(pkg)||"com.hacktex.mhacar.debug".equals(pkg);
+        }catch(Exception e){return false;}
+    }
+    private void mhaCarTick(){
+        if(!mhaCarResumePending||!visible)return;
+        long now=System.currentTimeMillis();
+        try{
+            JSONObject state=MhaMediaService.read(file("mha-media.json"));
+            boolean fresh=state!=null&&state.optLong("updated")>=mhaCarRequested-1000&&now-state.optLong("updated")<4000;
+            if(fresh&&state.optBoolean("active")&&!state.optString("id").isEmpty()){
+                ensureService();
+                if(!state.optBoolean("playing")&&!state.optBoolean("buffering")&&!mhaCarPlaySent){
+                    MhaMediaService.sendCommand(this,"play");mhaCarPlaySent=true;
+                }
+                if(state.optBoolean("playing")&&MhaMediaService.foreground){
+                    mhaCarResumePending=false;moveTaskToBack(true);return;
+                }
+            }
+        }catch(Exception ignored){}
+        if(now>=mhaCarDeadline){mhaCarResumePending=false;moveTaskToBack(true);}
+    }
+    private void handleLaunch(Intent i){
+        if(i!=null&&"com.hacktex.ytmrs.port.CAR_RESUME".equals(i.getAction())){
+            i.setAction(Intent.ACTION_MAIN);
+            if(mhaCarHome()){
+                mhaCarResumePending=true;mhaCarPlaySent=false;
+                mhaCarRequested=System.currentTimeMillis();mhaCarDeadline=mhaCarRequested+15000;
+            }
+        }''')
+s=change(s,'        mhaZipPoll();','        mhaCarTick();\n        if(!visible)return;\n        mhaZipPoll();')
+p.write_text(s)
+# Declare visibility for the paired home launcher in the generated manifest.
+p=root/"mha-native/repackage.py";s=p.read_text()
+s=change(s,'tree.write(work/"AndroidManifest.xml",encoding="utf-8",xml_declaration=True)','''queries=m.find("queries")
+if queries is None:
+    queries=ET.Element("queries");m.insert(list(m).index(app),queries)
+for pkg in ("com.hacktex.mhacar","com.hacktex.mhacar.debug"):
+    ET.SubElement(queries,"package",{a("name"):pkg})
+tree.write(work/"AndroidManifest.xml",encoding="utf-8",xml_declaration=True)''')
+p.write_text(s)
