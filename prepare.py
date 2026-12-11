@@ -448,25 +448,192 @@ s=method(s,'private static byte[] fetch(String rel) throws Exception','        r
 save('MapDownload.java',s)
 p=root/'app/build.gradle';s=p.read_text();s=rep(s,"versionName '0.2.0'","versionName '0.3.0'");s=rep(s,"versionCode 2","versionCode 3");p.write_text(s)
 
-# 0.3.1: complete the paired cold-start path, separate online routing from
-# tile failures, avoid requests without connectivity and respect Wi-Fi resume.
+
+# CarOS 0.4.0: Waze only, compact 6.5-inch dashboard and internet clock.
+# Waze is a separate Android task. The public adjacent-launch flag requests
+# native split screen, not private task embedding or a simulated map.
 s=read('Main.java')
-s=rep(s,'if (!isFinishing()) MapDownload.resume(Main.this);','if (!isFinishing() && mhaUnmeteredWifi()) MapDownload.resume(Main.this);')
-s=rep(s,'            navEtaTv.setText(eta);','''            if(!"tomtom".equals(r.source))eta+=" · sin tráfico en vivo";
-            navEtaTv.setText(eta);''')
-s=s.replace('Mha CarOS 0.2.0','Mha CarOS 0.3.1')
+s=s.replace('Mha CarOS 0.2.0','Mha CarOS 0.4.0')
+s=rep(s,'prefs.edit().putString("nav_app","internal").putBoolean("map_live",true).apply();','''prefs.edit().putString("nav_app","com.waze").putBoolean("map_live",false)
+            .putBoolean("mha_auto_map",false).putBoolean("map_traffic",false).putBoolean("weather_on",false).apply();
+        Nav.stop(this);''')
+s=s.replace('if (MapDownload.paused(this) && !prefs.getBoolean("map_dl_user_paused", false)) {','if (false && MapDownload.paused(this)) {')
+s=rep(s,'            mhaOfflineMapTick(l);\n            mhaCommuteTick(l);','            mhaLastGps=new Location(l);\n            mhaCommuteTick(l);')
+s=rep(s,'        mhaMusicStartup();','        mhaMusicStartup();\n        mhaClockTick();')
+s=rep(s,'            updatePlayIcon();\n            updateStatusIcons();','            updatePlayIcon();\n            updateStatusIcons();\n            mhaClockTick();\n            if(mhaLastGps!=null)mhaCommuteTick(mhaLastGps);')
+s=rep(s,'        showPlayer = !mhaMapExpanded;','        showPlayer = true;')
+s=rep(s,'        mapY = rowY = 64;\n        mapH = cardH;','        mapY = rowY = 8;\n        cardH = dockTop - 16;\n        mapH = cardH;')
+s=rep(s,'        s = Math.min(W / dw, H / dh);','''        if(android.os.Build.VERSION.SDK_INT>=24&&isInMultiWindowMode())dw=520;
+        s = Math.min(W / dw, H / dh);''')
+s=rep(s,'        if (premium) premiumMetrics(); else layoutColumns();','''        if (premium) premiumMetrics(); else layoutColumns();
+        if(android.os.Build.VERSION.SDK_INT>=24&&isInMultiWindowMode()){
+            mapW=0;audX=8;audW=dw+ex-16;rowY=8;cardH=dockTop-16;
+        }''')
+s=rep(s,'            buildTop();\n            buildCarCard();','''            int beforeTop=board.getChildCount();
+            buildTop();
+            for(int i=beforeTop;i<board.getChildCount();i++)board.getChildAt(i).setVisibility(View.GONE);
+            buildCarCard();''')
+s=method(s,'private void buildAaCard()','''        liveMap=null;
+        if(android.os.Build.VERSION.SDK_INT>=24&&isInMultiWindowMode())return;
+        FrameLayout c=card(mapX,mapY,mapW,mapH,CARD);
+        TextView logo=tv("Waze",32,TEXT,true);logo.setGravity(Gravity.CENTER);
+        place(c,logo,8,cardH*.18f,mapW-16,54);
+        TextView hint=tv("Navegación y tráfico en vivo",16,TEXT,false);hint.setGravity(Gravity.CENTER);
+        place(c,hint,8,cardH*.34f,mapW-16,36);
+        TextView open=mhaButton("Abrir Waze",()->mhaOpenWaze(null));
+        place(c,open,mapW*.15f,cardH*.54f,mapW*.7f,64);
+        c.setOnClickListener(v->mhaOpenWaze(null));''')
+s=method(s,'private void openNavApp()','        mhaOpenWaze(null);')
+s=method(s,'private void openNavSearch()','        mhaOpenWaze(null);')
+s=method(s,'private void openNavSearch(final boolean insertActive)','        mhaOpenWaze(null);')
+s=method(s,'private void feedMap(Location l)','        // No internal map or online geocoder. GPS listener owns speed and position.')
+s=method(s,'private void catMapWeather(LinearLayout body)','''        LinearLayout n=section(body,"Waze · navegación");
+        row(n,"Abrir Waze","Aplicación independiente; sin claves ni mapas internos",null,()->mhaOpenWaze(null));
+        toggle(n,"Pantalla dividida","Android decide si admite ventana adyacente",prefs.getBoolean("mha_waze_split",true),i->{prefs.edit().putBoolean("mha_waze_split",i==1).apply();showSettings(C_MAP);});
+        LinearLayout trips=section(body,"Viajes automáticos · lunes a viernes");
+        toggle(trips,"Activar viajes automáticos","Sin confirmación de CarOS; requiere hora de internet y GPS",prefs.getBoolean("mha_commute",false),i->{prefs.edit().putBoolean("mha_commute",i==1).apply();showSettings(C_MAP);});
+        row(trips,"Trabajo",mhaDestText("work"),null,()->mhaEditDest("work","Trabajo"));
+        row(trips,"Casa",mhaDestText("home"),null,()->mhaEditDest("home","Casa"));
+        row(trips,"Horario de entrada",mhaWindowText("work"),null,()->mhaTime("work",true));
+        row(trips,"Horario de salida",mhaWindowText("home"),null,()->mhaTime("home",true));
+        row(n,"Hora de internet","Zona centro de México; sin usar la hora del sistema",mhaInternetTime()>0?"Sincronizada":"Esperando conexión",()->{mhaClockTry=0;mhaClockTick();});
+        row(n,"Diagnóstico GPS","La velocidad se muestra en la pantalla del Fiesta",null,()->fixGps());''')
+s=rep(s,'        private void mhaUpdateSpeed(){','        private void mhaUpdateSpeed(){') if '        private void mhaUpdateSpeed(){' in s else s
+s=rep(s,'        if(mhaHomeSpeed!=null)mhaHomeSpeed.setText(valid?Math.round(lastKmh)+" km/h":"— km/h");','        // No speed indicator on the home dashboard.')
+s=rep(s,'        mhaHomeSpeed=tv("— km/h",16,TEXT,true);mhaHomeSpeed.setPadding((int)(12*s),0,0,0);row.addView(mhaHomeSpeed);mhaUpdateSpeed();','        // Header is hidden; the GPS gauge remains in the vehicle page.')
+s=rep(s,'()->mhaHome(true),()->mhaPhone(false)','()->mhaOpenWaze(null),()->mhaPhone(false)')
+# Access the existing Fiesta screen by holding Inicio; retain the existing swipe.
+s=rep(s,'v.setOnClickListener(x->acts[idx].run());','v.setOnClickListener(x->acts[idx].run());if(idx==0)v.setOnLongClickListener(x->{mhaVehicle();return true;});')
+s=rep(s,'sourceTv=tv("Music Mha",17,Color.WHITE,true);sourceTv.setGravity(Gravity.CENTER);place(card,sourceTv,10,8,W-20,28);','''sourceTv=tv("Music Mha",16,Color.WHITE,true);sourceTv.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);place(card,sourceTv,12,4,W*.58f,30);
+        mhaClockView=tv("--:--",17,Color.WHITE,true);mhaClockView.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);place(card,mhaClockView,W*.59f,4,W*.37f,30);mhaClockTick();''')
+s=rep(s,'float A=Math.min(W*.58f,H*.32f);','float A=Math.min(W*.68f,H*.43f);')
+s=rep(s,'float by=H-143,bs=58,ps=70,gap=14,L=(W-bs*2-ps-gap*2)/2;','float by=H-85,bs=58,ps=70,gap=14,L=(W-bs*2-ps-gap*2)/2;')
+s=rep(s,'        place(card,mhaWeatherText,9,H-62,W-88,51);mhaWeatherText.setOnClickListener(v->showWeatherDetail());','        // No weather tile on the compact dashboard.')
+s=rep(s,'        TextView car=tv("Auto ›",16,Color.WHITE,true);car.setGravity(Gravity.CENTER);car.setBackground(round(0xff192635,8));place(card,car,W-75,H-62,66,51);car.setOnClickListener(v->mhaVehicle());','        // Vehicle page stays available via swipe and long press on Inicio.')
+s=method(s,'private void updateClock()','        mhaClockTick();')
+# Avoid auto-opening Waze before music has initialized. Require a fresh GPS fix
+# and a trusted internet clock, and use coordinates to avoid ambiguous searches.
+s=method(s,'private void mhaCommuteTick(Location l)','''        if(!resumed||!hasWindowFocus()||settingsView!=null||drawer!=null||mhaPanel!=null||!prefs.getBoolean("mha_commute",false))return;
+        if(prefs.getBoolean("mha_auto_music",true)&&(!mhaMusicTried||mhaMusicPolling))return;
+        if(l==null||!validLoc(l)||!l.hasAccuracy()||l.getAccuracy()>65)return;
+        long now=SystemClock.elapsedRealtime();
+        if(l.getElapsedRealtimeNanos()<=0||now-l.getElapsedRealtimeNanos()/1000000L>15000)return;
+        if(mhaCommuteAttempt!=0&&now-mhaCommuteAttempt<60000)return;
+        long wall=mhaInternetTime();if(wall<=0)return;
+        java.util.Calendar c=java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("America/Mexico_City"));c.setTimeInMillis(wall);
+        int minute=c.get(java.util.Calendar.HOUR_OF_DAY)*60+c.get(java.util.Calendar.MINUTE);
+        String chosen=null,date=null;double[] target=null;
+        for(String key:new String[]{"work","home"}){
+            int a=prefs.getInt("mha_"+key+"_start",-1),b=prefs.getInt("mha_"+key+"_end",-1);
+            if(a<0||b<0||a==b)continue;
+            boolean within=a<b?minute>=a&&minute<b:minute>=a||minute<b;if(!within)continue;
+            java.util.Calendar tripDay=(java.util.Calendar)c.clone();if(a>b&&minute<b)tripDay.add(java.util.Calendar.DATE,-1);
+            int day=tripDay.get(java.util.Calendar.DAY_OF_WEEK);
+            if(day==java.util.Calendar.SATURDAY||day==java.util.Calendar.SUNDAY)continue;
+            java.text.SimpleDateFormat fmt=new java.text.SimpleDateFormat("yyyy-MM-dd",java.util.Locale.US);fmt.setTimeZone(c.getTimeZone());
+            String d=fmt.format(tripDay.getTime());if(d.equals(prefs.getString("mha_trip_done_"+key,"")))continue;
+            double[] p=mhaDest(key);if(p==null)continue;
+            if(chosen!=null)return; // overlapping configured windows: never guess
+            chosen=key;date=d;target=p;
+        }
+        if(chosen==null)return;
+        float[] dist=new float[1];Location.distanceBetween(l.getLatitude(),l.getLongitude(),target[0],target[1],dist);
+        if(dist[0]<250){prefs.edit().putString("mha_trip_done_"+chosen,date).apply();return;}
+        mhaCommuteAttempt=now;
+        if(mhaOpenWaze(target))prefs.edit().putString("mha_trip_done_"+chosen,date).apply();''')
+s=s[:s.rfind('}')]+r'''
+    private TextView mhaClockView;
+    private Location mhaLastGps;
+    private volatile long mhaClockEpoch,mhaClockElapsed;
+    private long mhaClockTry;
+    private volatile boolean mhaClockBusy;
+    private long mhaInternetTime(){
+        long epoch=mhaClockEpoch,at=mhaClockElapsed;
+        return epoch>0&&at>0?epoch+Math.max(0,SystemClock.elapsedRealtime()-at):0;
+    }
+    private void mhaClockTick(){
+        long t=mhaInternetTime();
+        if(mhaClockView!=null){
+            java.text.SimpleDateFormat f=new java.text.SimpleDateFormat("HH:mm",java.util.Locale.US);
+            f.setTimeZone(java.util.TimeZone.getTimeZone("America/Mexico_City"));
+            mhaClockView.setText(t>0?f.format(new java.util.Date(t)):"--:--");
+        }
+        long now=SystemClock.elapsedRealtime();
+        if(mhaClockBusy||(mhaClockTry!=0&&now-mhaClockTry<(t>0?30*60*1000L:60*1000L)))return;
+        mhaClockTry=now;mhaClockBusy=true;
+        new Thread(()->{
+            try{
+                // NTP from Google; no reliance on Android wall clock.
+                java.net.InetAddress host=java.net.InetAddress.getByName("time.google.com");
+                byte[] q=new byte[48];q[0]=0x23;byte[] nonce=new byte[8];new java.security.SecureRandom().nextBytes(nonce);System.arraycopy(nonce,0,q,40,8);
+                try(java.net.DatagramSocket socket=new java.net.DatagramSocket()){
+                    socket.connect(host,123);socket.setSoTimeout(5000);
+                    long start=SystemClock.elapsedRealtime();socket.send(new java.net.DatagramPacket(q,q.length));
+                    byte[] b=new byte[48];java.net.DatagramPacket p=new java.net.DatagramPacket(b,b.length);socket.receive(p);long end=SystemClock.elapsedRealtime();
+                    if(p.getLength()<48||(b[0]&7)!=4||((b[0]&255)>>6)==3||(b[1]&255)<1||(b[1]&255)>15||end-start>5000)return;
+                    for(int i=0;i<8;i++)if(b[24+i]!=nonce[i])return;
+                    long sec=0,frac=0;for(int i=40;i<44;i++)sec=(sec<<8)|(b[i]&255L);for(int i=44;i<48;i++)frac=(frac<<8)|(b[i]&255L);
+                    if(sec<2208988800L)sec+=4294967296L;
+                    long epoch=(sec-2208988800L)*1000L+((frac*1000L)>>32)+(end-start)/2;
+                    if(epoch<1704067200000L||epoch>4102444800000L)return;
+                    mhaClockElapsed=end;mhaClockEpoch=epoch;
+                }
+            }catch(Exception e){android.util.Log.w("MhaCarOS","Internet clock unavailable",e);}
+            finally{mhaClockBusy=false;h.post(()->{if(!isFinishing()&&mhaClockView!=null){long v=mhaInternetTime();if(v>0){java.text.SimpleDateFormat f=new java.text.SimpleDateFormat("HH:mm",java.util.Locale.US);f.setTimeZone(java.util.TimeZone.getTimeZone("America/Mexico_City"));mhaClockView.setText(f.format(new java.util.Date(v)));}}});}
+        },"mha-ntp").start();
+    }
+    private boolean mhaOpenWaze(double[] target){
+        try{
+            Uri.Builder b=Uri.parse("https://waze.com/ul").buildUpon();
+            if(target!=null)b.appendQueryParameter("ll",String.format(java.util.Locale.US,"%.7f,%.7f",target[0],target[1])).appendQueryParameter("navigate","yes");
+            Intent i=new Intent(Intent.ACTION_VIEW,b.build()).setPackage("com.waze").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if(android.os.Build.VERSION.SDK_INT>=24&&prefs.getBoolean("mha_waze_split",true))i.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
+            startActivity(i);return true;
+        }catch(Exception e){toast("Instala Waze en este dispositivo.");return false;}
+    }
+    private double[] mhaParseDest(String raw){
+        try{
+            String[] v=raw.trim().split("\\s*,\\s*");if(v.length!=2)return null;
+            double a=Double.parseDouble(v[0]),b=Double.parseDouble(v[1]);
+            if(Double.isNaN(a)||Double.isNaN(b)||Math.abs(a)>90||Math.abs(b)>180||(a==0&&b==0))return null;
+            return new double[]{a,b};
+        }catch(Exception e){return null;}
+    }
+    private double[] mhaDest(String key){
+        double[] d=mhaParseDest(prefs.getString("mha_dest_"+key,""));
+        if(d!=null)return d;
+        Nav.Place old=Nav.savedPlace(this,"nav_"+key);
+        return old==null?null:mhaParseDest(old.lat+","+old.lon);
+    }
+    private String mhaDestText(String key){
+        double[] p=mhaDest(key);return p==null?"Sin configurar":String.format(java.util.Locale.US,"%.5f, %.5f",p[0],p[1]);
+    }
+    private void mhaEditDest(String key,String title){
+        android.widget.EditText input=new android.widget.EditText(this);input.setSingleLine(true);input.setHint("Latitud, longitud");
+        double[] d=mhaDest(key);if(d!=null)input.setText(d[0]+", "+d[1]);
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(title).setMessage("Guarda la ubicación actual cuando estés ahí o introduce las coordenadas exactas.").setView(input)
+            .setNegativeButton("Cancelar",null).setNeutralButton("Usar GPS actual",null).setPositiveButton("Guardar",null).create();
+        dialog.setOnShowListener(v->{
+            dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(x->{
+                Location l=mhaLastGps;
+                if(l==null||!l.hasAccuracy()||l.getAccuracy()>65||l.getElapsedRealtimeNanos()<=0||SystemClock.elapsedRealtime()-l.getElapsedRealtimeNanos()/1000000L>15000){toast("Espera una posición GPS reciente.");return;}
+                input.setText(l.getLatitude()+", "+l.getLongitude());
+            });
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(x->{
+                double[] pos=mhaParseDest(input.getText().toString());if(pos==null){input.setError("Coordenadas no válidas");return;}
+                prefs.edit().putString("mha_dest_"+key,pos[0]+", "+pos[1]).remove("mha_trip_done_"+key).apply();dialog.dismiss();showSettings(C_MAP);
+            });
+        });dialog.show();
+    }
+'''+'\n}\n'
 save('Main.java',s)
-s=read('Nav.java')
-s=rep(s,'boolean offlineMode = !hasNetwork(app) || LiveMapView.isOffline();','boolean offlineMode = !hasNetwork(app);')
-save('Nav.java',s)
-s=read('LiveMapView.java')
-s=rep(s,'                        if (b == null) {\n                            String tpl = layer == 1 ? LABELS[pv] : URLS[pv];','                        if (b == null && Nav.hasNetwork(getContext())) {\n                            String tpl = layer == 1 ? LABELS[pv] : URLS[pv];')
-save('LiveMapView.java',s)
 p=root/'app/src/main/AndroidManifest.xml';s=p.read_text()
 s=rep(s,'    <application android:allowBackup=', '''    <queries>
+        <package android:name="com.waze"/>
         <package android:name="com.hacktex.ytmrs.port"/>
         <package android:name="com.hacktex.ytmrs.port.debug"/>
     </queries>
-    <application android:allowBackup=''')
+    <application android:resizeableActivity="true" android:allowBackup=''')
 p.write_text(s)
-p=root/'app/build.gradle';s=p.read_text();s=rep(s,"versionName '0.3.0'","versionName '0.3.1'");s=rep(s,"versionCode 3","versionCode 4");p.write_text(s)
+p=root/'app/build.gradle';s=p.read_text();s=rep(s,"versionName '0.3.0'","versionName '0.4.0'");s=rep(s,"versionCode 3","versionCode 5");p.write_text(s)
+print('Mha CarOS 0.4 Waze-only overlay prepared')
