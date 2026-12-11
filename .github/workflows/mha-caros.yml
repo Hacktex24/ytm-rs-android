@@ -40,11 +40,11 @@ jobs:
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$BT/apksigner" verify --print-certs "$APK"
           mkdir -p dist
-          cp "$APK" dist/Mha-CarOS-0.2.0-debug.apk
+          cp "$APK" dist/Mha-CarOS-0.4.0-debug.apk
       - name: Package corresponding source
         run: |
-          tar --exclude=.git --exclude=.gradle --exclude=build --exclude=link -czf dist/Mha-CarOS-0.2.0-source.tar.gz -C upstream .
+          tar --exclude=.git --exclude=.gradle --exclude=build --exclude=link -czf dist/Mha-CarOS-0.4.0-source.tar.gz -C upstream .
       - uses: actions/upload-artifact@v4
         with:
-          name: Mha-CarOS-0.2.0-APK-and-source
+          name: Mha-CarOS-0.4.0-APK-and-source
           path: dist/
