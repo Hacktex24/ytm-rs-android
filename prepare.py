@@ -26,7 +26,7 @@ s=rep(s,"applicationId 'com.stradaos.launcher'","applicationId 'com.hacktex.mh c
 s=rep(s,"versionName '2.47.1'","versionName '0.2.0'")
 s=rep(s,"versionCode 85","versionCode 2")
 s=s.replace("appLabel: 'StradaOS'","appLabel: 'Mha CarOS'").replace("'StradaOS Prueba'","'Mha CarOS Prueba'")
-s=s.replace('StradaOS-\${variant.versionName}.apk','Mha-CarOS-\${variant.versionName}.apk')
+s=s.replace("StradaOS-${variant.versionName}.apk","Mha-CarOS-${variant.versionName}.apk")
 p.write_text(s)
 p=root/'app/src/main/AndroidManifest.xml';s=p.read_text()
 s=s.replace('android:usesCleartextTraffic="true"','android:usesCleartextTraffic="false"').replace('android:largeHeap="true"','android:largeHeap="false"')
@@ -230,6 +230,9 @@ s=method(s,'private void catSystem(LinearLayout body)','''        LinearLayout c
             try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));}catch(Exception e){toast("No disponible");}
         });
         row(c,"Ajustes de Android","Wi-Fi, SIM, launcher predeterminado",null,()->openSystemSettings());
+        row(c,"Cambiar aplicación de inicio","Elige otro inicio antes de detener o quitar CarOS",null,()->mhaSystem("android.settings.HOME_SETTINGS",false));
+        row(c,"Forzar detención de CarOS","Confirma Forzar detención en Android",null,()->mhaSystem(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,true));
+        row(c,"Desinstalar CarOS","Android pedirá confirmación. Music Mha se conserva.",null,()->mhaSystem(Intent.ACTION_UNINSTALL_PACKAGE,true));
         row(c,"Regresar al inicio","Sin cerrar Mha CarOS",null,()->mhaHome(false));''')
 def brand(m):
     v=m.group()
@@ -294,14 +297,18 @@ s=rep(s,'                if(fix==null)return;','''                if(fix==null){
                     return;
                 }''')
 s=rep(s,'        row(c,"Abrir Music Mha","Reproductor independiente",null,()->openMusicApp());','''        toggle(c,"Reanudar música al arrancar","Conecta con la sesión de Music Mha sin abrir su pantalla",prefs.getBoolean("mha_auto_music",true),i->{
-            prefs.edit().putBoolean("mha_auto_music",i==1).apply();mhaMusicTried=false;if(i==1)mhaMusicStartup();showSettings(C_MUSIC);
+            prefs.edit().putBoolean("mha_auto_music",i==1).apply();mhaResetMusic();if(i==1)mhaMusicStartup();showSettings(C_MUSIC);
         });
+        row(c,"Probar reanudación",mhaStatus,null,()->{mhaResetMusic();mhaHome(false);mhaMusicStartup();});
         row(c,"Abrir Music Mha","Solo si deseas abrir el reproductor o iniciar su motor",null,()->openMusicApp());''')
 s=rep(s,'        row(off,"Caché automática","Hasta 256 MB de áreas visualizadas",null,null);','''        row(off,"Caché automática","Hasta 256 MB de áreas visualizadas",null,null);
-        toggle(off,"Descargar México automáticamente","Mapa de ~686 MB; solo Wi-Fi sin medición, conserva el mapa local",prefs.getBoolean("mha_auto_map",true),i->{prefs.edit().putBoolean("mha_auto_map",i==1).apply();mhaMapAttempt=0;showSettings(C_MAP);});
+        toggle(off,"Descargar México automáticamente","Mapa de ~686 MB; solo Wi-Fi sin medición, conserva el mapa local",prefs.getBoolean("mha_auto_map",false),i->{prefs.edit().putBoolean("mha_auto_map",i==1).apply();mhaMapAttempt=0;showSettings(C_MAP);});
         LinearLayout nav=section(body,"Navegación y viajes habituales");
         row(nav,"Buscar lugar y navegar","Ruta integrada, instrucciones y llegada estimada",null,()->{mhaHome(true);openNavSearch();});
-        row(nav,"Configurar Casa y Trabajo","Selecciona destinos guardados en el buscador",null,()->{mhaHome(true);openNavSearch();});
+        row(nav,"Trabajo",mhaDestText("work"),null,()->mhaEditDest("work","Trabajo"));
+        row(nav,"Casa",mhaDestText("home"),null,()->mhaEditDest("home","Casa"));
+        toggle(nav,"Evitar casetas","Preferir caminos libres",prefs.getBoolean("nav_avoid_tolls",false),i->prefs.edit().putBoolean("nav_avoid_tolls",i==1).apply());
+        toggle(nav,"Revisar tráfico cada 3 min","Cambiar si se estiman más de 5 min de ahorro · requiere TomTom",prefs.getBoolean("mha_recheck",true),i->prefs.edit().putBoolean("mha_recheck",i==1).apply());
         toggle(nav,"Viajes automáticos","Solo al recibir GPS reciente y si no hay otra ruta activa",prefs.getBoolean("mha_commute",false),i->{prefs.edit().putBoolean("mha_commute",i==1).apply();showSettings(C_MAP);});
         toggle(nav,"Solo lunes a viernes","Desactívalo para incluir sábado y domingo",prefs.getBoolean("mha_commute_weekdays",true),i->{prefs.edit().putBoolean("mha_commute_weekdays",i==1).apply();showSettings(C_MAP);});
         row(nav,"Ida al trabajo",mhaWindowText("work"),null,()->mhaTime("work",true));
@@ -314,26 +321,39 @@ s=s[:s.rfind('}')]+r'''
     private boolean mhaMusicTried,mhaMusicPolling;
     private long mhaMusicDeadline,mhaMapAttempt,mhaCommuteAttempt;
     private boolean mhaCommutePending;
+    private boolean mhaLaunched;
+    private long mhaNextPlay;
+    private String mhaStatus="En espera";
+    private void mhaResetMusic(){
+        h.removeCallbacks(mhaMusicProbe);
+        mhaMusicTried=mhaMusicPolling=mhaLaunched=false;
+        mhaMusicDeadline=mhaNextPlay=0;
+        mhaStatus="En espera";
+    }
     private void mhaMusicStartup(){
         if(mhaMusicTried||mhaMusicPolling||!prefs.getBoolean("mha_auto_music",true))return;
-        mhaMusicPolling=true;mhaMusicDeadline=SystemClock.elapsedRealtime()+4500;
-        h.post(mhaMusicProbe);
+        mhaMusicPolling=true;
+        if(mhaMusicDeadline==0)mhaMusicDeadline=SystemClock.elapsedRealtime()+30000;
+        mhaStatus="Buscando sesión de Music Mha";
+        h.postDelayed(mhaMusicProbe,700);
+    }
+    private void mhaFinishMusic(String msg){
+        mhaMusicPolling=false;mhaMusicTried=true;mhaStatus=msg;
     }
     private final Runnable mhaMusicProbe=new Runnable(){public void run(){
-        if(!resumed||!prefs.getBoolean("mha_auto_music",true)){mhaMusicPolling=false;return;}
-        if(mediaWatcher!=null&&mediaWatcher.resumeMha()){mhaMusicTried=true;mhaMusicPolling=false;return;}
-        if(SystemClock.elapsedRealtime()<mhaMusicDeadline){h.postDelayed(this,1500);return;}
-        mhaMusicPolling=false;
-        // If no live session exists, initialize the paired Rust engine once.
-        // CarOS must be the chosen home app so the music task can return here.
-        mhaMusicTried=true;
-        if(!Modern.notificationAccess(Main.this)){toast("Activa el acceso a notificaciones para controlar Music Mha.");return;}
-        try{
-            android.content.pm.ResolveInfo home=getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),PackageManager.MATCH_DEFAULT_ONLY);
-            if(home==null||home.activityInfo==null||!getPackageName().equals(home.activityInfo.packageName)){
-                toast("Selecciona Mha CarOS como Inicio predeterminado.");return;
-            }
-        }catch(Exception e){return;}
+        if(!resumed||isFinishing()||!prefs.getBoolean("mha_auto_music",true)){mhaMusicPolling=false;return;}
+        long now=SystemClock.elapsedRealtime();
+        if(mediaWatcher!=null&&!mediaWatcher.hasSession())mediaWatcher.start();
+        int state=mediaWatcher==null?0:mediaWatcher.mhaState(now>=mhaNextPlay&&now<mhaMusicDeadline);
+        if(state==2){mhaFinishMusic("Reproducción confirmada");return;}
+        if(state==0&&now>=mhaNextPlay)mhaNextPlay=now+3500;
+        if(now>=mhaMusicDeadline){
+            mhaFinishMusic(!Modern.notificationAccess(Main.this)?"Activa acceso a notificaciones":!mhaIsHome()?"Selecciona CarOS como Inicio":"Sin reproducción confirmada. Verifica la última canción en Music Mha.");
+            return;
+        }
+        h.postDelayed(this,1200);
+        if(state==1||mhaLaunched||mhaMusicDeadline-now>24000||!hasWindowFocus()||settingsView!=null||drawer!=null||mhaPanel!=null||!mhaIsHome())return;
+        mhaLaunched=true;
         for(String pkg:new String[]{"com.hacktex.ytmrs.port","com.hacktex.ytmrs.port.debug"}){
             try{
                 Intent i=new Intent("com.hacktex.ytmrs.port.CAR_RESUME");
@@ -342,7 +362,7 @@ s=s[:s.rfind('}')]+r'''
                 startActivity(i);return;
             }catch(Exception ignored){}
         }
-        toast("Instala Music Mha compatible.");
+        h.removeCallbacks(this);mhaFinishMusic("Instala Music Mha compatible");
     }};
     private boolean mhaUnmeteredWifi(){
         try{
@@ -354,7 +374,7 @@ s=s[:s.rfind('}')]+r'''
         }catch(Exception e){return false;}
     }
     private void mhaOfflineMapTick(Location l){
-        if(!prefs.getBoolean("mha_auto_map",true)||MapDownload.running||prefs.getBoolean("map_dl_user_paused",false))return;
+        if(!prefs.getBoolean("mha_auto_map",false)||MapDownload.running||prefs.getBoolean("map_dl_user_paused",false))return;
         if(!prefs.getString("map_file","").isEmpty()&&LiveMapView.fileMap!=null)return;
         if(l.getLatitude()<14||l.getLatitude()>33||l.getLongitude()<-119||l.getLongitude()>-86)return;
         long now=SystemClock.elapsedRealtime();
@@ -423,19 +443,18 @@ s=s[:s.rfind('}')]+r'''
 save('Main.java',s)
 s=read('MediaWatcher.java')
 s=s[:s.rfind('}')]+'''
-    boolean resumeMha(){
-        MediaController m=current;
-        if(m==null)return false;
+    int mhaState(boolean send){
         try{
+            MediaController m=current;
+            if(m==null||!("com.hacktex.ytmrs.port".equals(m.getPackageName())||"com.hacktex.ytmrs.port.debug".equals(m.getPackageName())))return 0;
             PlaybackState st=m.getPlaybackState();
-            if(st==null)return false;
+            if(st==null)return 0;
             int state=st.getState();
-            if(state==PlaybackState.STATE_PLAYING||state==PlaybackState.STATE_BUFFERING||state==PlaybackState.STATE_CONNECTING)return true;
-            MediaMetadata md=m.getMetadata();
-            if(md==null||md.getString(MediaMetadata.METADATA_KEY_TITLE)==null)return false;
-            if((st.getActions()&PlaybackState.ACTION_PLAY)==0)return false;
-            m.getTransportControls().play();return true;
-        }catch(Exception ex){return false;}
+            if(state==PlaybackState.STATE_PLAYING)return 2;
+            if(state==PlaybackState.STATE_BUFFERING||state==PlaybackState.STATE_CONNECTING)return 1;
+            if(send&&(st.getActions()&PlaybackState.ACTION_PLAY)!=0)m.getTransportControls().play();
+        }catch(Exception ignored){}
+        return 0;
     }
 }\n'''
 save('MediaWatcher.java',s)
@@ -449,59 +468,19 @@ save('MapDownload.java',s)
 p=root/'app/build.gradle';s=p.read_text();s=rep(s,"versionName '0.2.0'","versionName '0.3.0'");s=rep(s,"versionCode 2","versionCode 3");p.write_text(s)
 
 
-# CarOS 0.4.0: Waze only, compact 6.5-inch dashboard and internet clock.
-# Waze is a separate Android task. The public adjacent-launch flag requests
-# native split screen, not private task embedding or a simulated map.
+# Keep the integrated map and compact dashboard.
 s=read('Main.java')
-s=s.replace('Mha CarOS 0.2.0','Mha CarOS 0.4.0')
-s=rep(s,'prefs.edit().putString("nav_app","internal").putBoolean("map_live",true).apply();','''prefs.edit().putString("nav_app","com.waze").putBoolean("map_live",false)
-            .putBoolean("mha_auto_map",false).putBoolean("map_traffic",false).putBoolean("weather_on",false).apply();
-        Nav.stop(this);''')
-s=s.replace('if (MapDownload.paused(this) && !prefs.getBoolean("map_dl_user_paused", false)) {','if (false && MapDownload.paused(this)) {')
-s=rep(s,'            mhaOfflineMapTick(l);\n            mhaCommuteTick(l);','            mhaLastGps=new Location(l);\n            mhaCommuteTick(l);')
+s=s.replace('Mha CarOS 0.2.0','Mha CarOS 0.5.0').replace('Mapa y clima','Navegación')
+s=rep(s,'            mhaOfflineMapTick(l);\n            mhaCommuteTick(l);','            mhaOfflineMapTick(l);\n            mhaLastGps=new Location(l);\n            mhaCommuteTick(l);')
 s=rep(s,'        mhaMusicStartup();','        mhaMusicStartup();\n        mhaClockTick();')
-s=rep(s,'            updatePlayIcon();\n            updateStatusIcons();','            updatePlayIcon();\n            updateStatusIcons();\n            mhaClockTick();\n            if(mhaLastGps!=null)mhaCommuteTick(mhaLastGps);')
-s=rep(s,'        showPlayer = !mhaMapExpanded;','        showPlayer = true;')
+s=rep(s,'            updatePlayIcon();\n            updateStatusIcons();','            updatePlayIcon();\n            updateStatusIcons();\n            mhaClockTick();\n            if(mhaLastGps!=null){mhaCommuteTick(mhaLastGps);mhaTrafficTick(mhaLastGps);}')
 s=rep(s,'        mapY = rowY = 64;\n        mapH = cardH;','        mapY = rowY = 8;\n        cardH = dockTop - 16;\n        mapH = cardH;')
-s=rep(s,'        s = Math.min(W / dw, H / dh);','''        if(android.os.Build.VERSION.SDK_INT>=24&&isInMultiWindowMode())dw=520;
-        s = Math.min(W / dw, H / dh);''')
-s=rep(s,'        if (premium) premiumMetrics(); else layoutColumns();','''        if (premium) premiumMetrics(); else layoutColumns();
-        if(android.os.Build.VERSION.SDK_INT>=24&&isInMultiWindowMode()){
-            mapW=0;audX=8;audW=dw+ex-16;rowY=8;cardH=dockTop-16;
-        }''')
 s=rep(s,'            buildTop();\n            buildCarCard();','''            int beforeTop=board.getChildCount();
             buildTop();
             for(int i=beforeTop;i<board.getChildCount();i++)board.getChildAt(i).setVisibility(View.GONE);
             buildCarCard();''')
-s=method(s,'private void buildAaCard()','''        liveMap=null;
-        if(android.os.Build.VERSION.SDK_INT>=24&&isInMultiWindowMode())return;
-        FrameLayout c=card(mapX,mapY,mapW,mapH,CARD);
-        TextView logo=tv("Waze",32,TEXT,true);logo.setGravity(Gravity.CENTER);
-        place(c,logo,8,cardH*.18f,mapW-16,54);
-        TextView hint=tv("Navegación y tráfico en vivo",16,TEXT,false);hint.setGravity(Gravity.CENTER);
-        place(c,hint,8,cardH*.34f,mapW-16,36);
-        TextView open=mhaButton("Abrir Waze",()->mhaOpenWaze(null));
-        place(c,open,mapW*.15f,cardH*.54f,mapW*.7f,64);
-        c.setOnClickListener(v->mhaOpenWaze(null));''')
-s=method(s,'private void openNavApp()','        mhaOpenWaze(null);')
-s=method(s,'private void openNavSearch()','        mhaOpenWaze(null);')
-s=method(s,'private void openNavSearch(final boolean insertActive)','        mhaOpenWaze(null);')
-s=method(s,'private void feedMap(Location l)','        // No internal map or online geocoder. GPS listener owns speed and position.')
-s=method(s,'private void catMapWeather(LinearLayout body)','''        LinearLayout n=section(body,"Waze · navegación");
-        row(n,"Abrir Waze","Aplicación independiente; sin claves ni mapas internos",null,()->mhaOpenWaze(null));
-        toggle(n,"Pantalla dividida","Android decide si admite ventana adyacente",prefs.getBoolean("mha_waze_split",true),i->{prefs.edit().putBoolean("mha_waze_split",i==1).apply();showSettings(C_MAP);});
-        LinearLayout trips=section(body,"Viajes automáticos · lunes a viernes");
-        toggle(trips,"Activar viajes automáticos","Sin confirmación de CarOS; requiere hora de internet y GPS",prefs.getBoolean("mha_commute",false),i->{prefs.edit().putBoolean("mha_commute",i==1).apply();showSettings(C_MAP);});
-        row(trips,"Trabajo",mhaDestText("work"),null,()->mhaEditDest("work","Trabajo"));
-        row(trips,"Casa",mhaDestText("home"),null,()->mhaEditDest("home","Casa"));
-        row(trips,"Horario de entrada",mhaWindowText("work"),null,()->mhaTime("work",true));
-        row(trips,"Horario de salida",mhaWindowText("home"),null,()->mhaTime("home",true));
-        row(n,"Hora de internet","Zona centro de México; sin usar la hora del sistema",mhaInternetTime()>0?"Sincronizada":"Esperando conexión",()->{mhaClockTry=0;mhaClockTick();});
-        row(n,"Diagnóstico GPS","La velocidad se muestra en la pantalla del Fiesta",null,()->fixGps());''')
-s=rep(s,'        private void mhaUpdateSpeed(){','        private void mhaUpdateSpeed(){') if '        private void mhaUpdateSpeed(){' in s else s
 s=rep(s,'        if(mhaHomeSpeed!=null)mhaHomeSpeed.setText(valid?Math.round(lastKmh)+" km/h":"— km/h");','        // No speed indicator on the home dashboard.')
 s=rep(s,'        mhaHomeSpeed=tv("— km/h",16,TEXT,true);mhaHomeSpeed.setPadding((int)(12*s),0,0,0);row.addView(mhaHomeSpeed);mhaUpdateSpeed();','        // Header is hidden; the GPS gauge remains in the vehicle page.')
-s=rep(s,'()->mhaHome(true),()->mhaPhone(false)','()->mhaOpenWaze(null),()->mhaPhone(false)')
 # Access the existing Fiesta screen by holding Inicio; retain the existing swipe.
 s=rep(s,'v.setOnClickListener(x->acts[idx].run());','v.setOnClickListener(x->acts[idx].run());if(idx==0)v.setOnLongClickListener(x->{mhaVehicle();return true;});')
 s=rep(s,'sourceTv=tv("Music Mha",17,Color.WHITE,true);sourceTv.setGravity(Gravity.CENTER);place(card,sourceTv,10,8,W-20,28);','''sourceTv=tv("Music Mha",16,Color.WHITE,true);sourceTv.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);place(card,sourceTv,12,4,W*.58f,30);
@@ -511,15 +490,13 @@ s=rep(s,'float by=H-143,bs=58,ps=70,gap=14,L=(W-bs*2-ps-gap*2)/2;','float by=H-8
 s=rep(s,'        place(card,mhaWeatherText,9,H-62,W-88,51);mhaWeatherText.setOnClickListener(v->showWeatherDetail());','        // No weather tile on the compact dashboard.')
 s=rep(s,'        TextView car=tv("Auto ›",16,Color.WHITE,true);car.setGravity(Gravity.CENTER);car.setBackground(round(0xff192635,8));place(card,car,W-75,H-62,66,51);car.setOnClickListener(v->mhaVehicle());','        // Vehicle page stays available via swipe and long press on Inicio.')
 s=method(s,'private void updateClock()','        mhaClockTick();')
-# Avoid auto-opening Waze before music has initialized. Require a fresh GPS fix
-# and a trusted internet clock, and use coordinates to avoid ambiguous searches.
 s=method(s,'private void mhaCommuteTick(Location l)','''        if(!resumed||!hasWindowFocus()||settingsView!=null||drawer!=null||mhaPanel!=null||!prefs.getBoolean("mha_commute",false))return;
-        if(prefs.getBoolean("mha_auto_music",true)&&(!mhaMusicTried||mhaMusicPolling))return;
+        if(Nav.active!=null||mhaCommutePending||!pendingStops.isEmpty())return;
         if(l==null||!validLoc(l)||!l.hasAccuracy()||l.getAccuracy()>65)return;
         long now=SystemClock.elapsedRealtime();
         if(l.getElapsedRealtimeNanos()<=0||now-l.getElapsedRealtimeNanos()/1000000L>15000)return;
         if(mhaCommuteAttempt!=0&&now-mhaCommuteAttempt<60000)return;
-        long wall=mhaInternetTime();if(wall<=0)return;
+        long wall=mhaInternetTime();if(wall<=0)wall=l.getTime();if(wall<1700000000000L)return;
         java.util.Calendar c=java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("America/Mexico_City"));c.setTimeInMillis(wall);
         int minute=c.get(java.util.Calendar.HOUR_OF_DAY)*60+c.get(java.util.Calendar.MINUTE);
         String chosen=null,date=null;double[] target=null;
@@ -529,7 +506,7 @@ s=method(s,'private void mhaCommuteTick(Location l)','''        if(!resumed||!ha
             boolean within=a<b?minute>=a&&minute<b:minute>=a||minute<b;if(!within)continue;
             java.util.Calendar tripDay=(java.util.Calendar)c.clone();if(a>b&&minute<b)tripDay.add(java.util.Calendar.DATE,-1);
             int day=tripDay.get(java.util.Calendar.DAY_OF_WEEK);
-            if(day==java.util.Calendar.SATURDAY||day==java.util.Calendar.SUNDAY)continue;
+            if(prefs.getBoolean("mha_commute_weekdays",true)&&(day==java.util.Calendar.SATURDAY||day==java.util.Calendar.SUNDAY))continue;
             java.text.SimpleDateFormat fmt=new java.text.SimpleDateFormat("yyyy-MM-dd",java.util.Locale.US);fmt.setTimeZone(c.getTimeZone());
             String d=fmt.format(tripDay.getTime());if(d.equals(prefs.getString("mha_trip_done_"+key,"")))continue;
             double[] p=mhaDest(key);if(p==null)continue;
@@ -540,7 +517,17 @@ s=method(s,'private void mhaCommuteTick(Location l)','''        if(!resumed||!ha
         float[] dist=new float[1];Location.distanceBetween(l.getLatitude(),l.getLongitude(),target[0],target[1],dist);
         if(dist[0]<250){prefs.edit().putString("mha_trip_done_"+chosen,date).apply();return;}
         mhaCommuteAttempt=now;
-        if(mhaOpenWaze(target))prefs.edit().putString("mha_trip_done_"+chosen,date).apply();''')
+        final String keyDone=chosen,dayDone=date;
+        Nav.Place dest=Nav.pointPlace(target[0],target[1]);
+        dest.name="work".equals(chosen)?"Trabajo":"Casa";
+        mhaCommutePending=true;
+        Nav.fetchRoutes(this,l.getLatitude(),l.getLongitude(),java.util.Collections.singletonList(dest),true,(routes,error)->{
+            mhaCommutePending=false;
+            if(isFinishing()||isDestroyed()||!resumed||!hasWindowFocus()||settingsView!=null||Nav.active!=null||!pendingStops.isEmpty()||!prefs.getBoolean("mha_commute",false))return;
+            if(routes==null||routes.isEmpty()){toast("Sin ruta disponible. Revisa la red y el mapa local.");return;}
+            prefs.edit().putString("mha_trip_done_"+keyDone,dayDone).apply();
+            activateChosenRoute(routes.get(0));
+        });''')
 s=s[:s.rfind('}')]+r'''
     private TextView mhaClockView;
     private Location mhaLastGps;
@@ -582,14 +569,48 @@ s=s[:s.rfind('}')]+r'''
             finally{mhaClockBusy=false;h.post(()->{if(!isFinishing()&&mhaClockView!=null){long v=mhaInternetTime();if(v>0){java.text.SimpleDateFormat f=new java.text.SimpleDateFormat("HH:mm",java.util.Locale.US);f.setTimeZone(java.util.TimeZone.getTimeZone("America/Mexico_City"));mhaClockView.setText(f.format(new java.util.Date(v)));}}});}
         },"mha-ntp").start();
     }
-    private boolean mhaOpenWaze(double[] target){
+    private boolean mhaIsHome(){
         try{
-            Uri.Builder b=Uri.parse("https://waze.com/ul").buildUpon();
-            if(target!=null)b.appendQueryParameter("ll",String.format(java.util.Locale.US,"%.7f,%.7f",target[0],target[1])).appendQueryParameter("navigate","yes");
-            Intent i=new Intent(Intent.ACTION_VIEW,b.build()).setPackage("com.waze").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            if(android.os.Build.VERSION.SDK_INT>=24&&prefs.getBoolean("mha_waze_split",true))i.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
-            startActivity(i);return true;
-        }catch(Exception e){toast("Instala Waze en este dispositivo.");return false;}
+            android.content.pm.ResolveInfo r=getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),PackageManager.MATCH_DEFAULT_ONLY);
+            return r!=null&&r.activityInfo!=null&&getPackageName().equals(r.activityInfo.packageName);
+        }catch(Exception e){return false;}
+    }
+    private void mhaSystem(String action,boolean self){
+        try{
+            Intent i=new Intent(action);
+            if(self)i.setData(Uri.parse("package:"+getPackageName()));
+            startActivity(i);
+        }catch(Exception e){
+            if(Intent.ACTION_UNINSTALL_PACKAGE.equals(action))mhaSystem(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,true);
+            else openSystemSettings();
+        }
+    }
+    private long mhaTrafficAt;
+    private Nav.Route mhaObserved;
+    private boolean mhaRefreshing;
+    private void mhaTrafficTick(Location l){
+        Nav.Route r=Nav.active;
+        long now=SystemClock.elapsedRealtime();
+        if(r!=mhaObserved){mhaObserved=r;mhaTrafficAt=now;return;}
+        if(r==null||!resumed||!hasWindowFocus()||settingsView!=null||mhaRefreshing||Nav.rerouting||!r.waypoints.isEmpty()||!pendingStops.isEmpty()
+          ||now-mhaTrafficAt<180000||Nav.remDistM<800||!prefs.getBoolean("mha_recheck",true)||!prefs.getBoolean("map_traffic",false)
+          ||prefs.getString("tomtom_key","").trim().isEmpty()||!l.hasAccuracy()||l.getAccuracy()>65||l.getElapsedRealtimeNanos()<=0
+          ||now-l.getElapsedRealtimeNanos()/1000000L>15000)return;
+        mhaTrafficAt=now;mhaRefreshing=true;
+        Nav.Place end=Nav.pointPlace(r.destLat,r.destLon);end.name=r.destName;
+        Nav.fetchRoutes(this,l.getLatitude(),l.getLongitude(),java.util.Collections.singletonList(end),true,(routes,err)->{
+            mhaRefreshing=false;
+            if(isFinishing()||isDestroyed()||!resumed||!hasWindowFocus()||settingsView!=null||Nav.active!=r||Nav.rerouting||!pendingStops.isEmpty()
+              ||!prefs.getBoolean("mha_recheck",true)||!prefs.getBoolean("map_traffic",false)||routes==null||routes.isEmpty()||SystemClock.elapsedRealtime()-now>30000)return;
+            Nav.Route best=routes.get(0);
+            if(!"tomtom".equals(best.source)||best.totalDurS<=0)return;
+            double gain=Nav.remDurS-best.totalDurS;
+            if(gain>300){
+                Nav.activate(this,best);updateNavHud();if(liveMap!=null)liveMap.invalidate();
+                String msg="Ruta actualizada por tráfico. Ahorro estimado de "+Math.round(gain/60)+" minutos.";
+                toast(msg);if(prefs.getBoolean("nav_voice",true))Nav.speakRaw(this,msg);
+            }
+        });
     }
     private double[] mhaParseDest(String raw){
         try{
@@ -629,11 +650,27 @@ s=s[:s.rfind('}')]+r'''
 save('Main.java',s)
 p=root/'app/src/main/AndroidManifest.xml';s=p.read_text()
 s=rep(s,'    <application android:allowBackup=', '''    <queries>
-        <package android:name="com.waze"/>
         <package android:name="com.hacktex.ytmrs.port"/>
         <package android:name="com.hacktex.ytmrs.port.debug"/>
     </queries>
     <application android:resizeableActivity="true" android:allowBackup=''')
 p.write_text(s)
-p=root/'app/build.gradle';s=p.read_text();s=rep(s,"versionName '0.3.0'","versionName '0.4.0'");s=rep(s,"versionCode 3","versionCode 5");p.write_text(s)
-print('Mha CarOS 0.4 Waze-only overlay prepared')
+p=root/'app/build.gradle';s=p.read_text();s=rep(s,"versionName '0.3.0'","versionName '0.5.0'");s=rep(s,"versionCode 3","versionCode 6");p.write_text(s)
+s=read('Main.java')
+s=rep(s,'        resumed = false;', '        resumed = false; h.removeCallbacks(mhaMusicProbe);mhaMusicPolling=false;')
+s=rep(s,'            if (screenOffAt > 0 &&', '''            if(screenOffAt>0&&SystemClock.elapsedRealtime()-screenOffAt>60000){
+                mhaResetMusic();if(resumed)mhaMusicStartup();
+            }
+            if (screenOffAt > 0 &&''')
+s=s.replace('Mha CarOS 0.4.0','Mha CarOS 0.5.0')
+save('Main.java',s)
+s=read('Nav.java')
+s=rep(s,'boolean offlineMode = !hasNetwork(app) || LiveMapView.isOffline();','boolean offlineMode = !hasNetwork(app) || (LiveMapView.isOffline() && !(useTraffic && ttKey.length()>0));')
+s=rep(s,'                    for (Route rt : routes) {','''                    java.util.Collections.sort(routes,(a,b)->Double.compare(a.totalDurS>0?a.totalDurS:Double.MAX_VALUE,b.totalDurS>0?b.totalDurS:Double.MAX_VALUE));
+                    for (Route rt : routes) {''')
+save('Nav.java',s)
+p=root/'app/src/main/AndroidManifest.xml'
+p.write_text(rep(p.read_text(),'<queries>','<uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES"/>\n    <queries>'))
+print('Mha CarOS 0.5.0 integrated dashboard prepared')
+
+
