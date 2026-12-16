@@ -4427,3 +4427,13 @@ p.write_text(s)
 # Music Mha 0.5.12: Android-specific backport candidate.
 _mha_cargo = root / "Cargo.toml"
 _mha_cargo.write_text(change(_mha_cargo.read_text(), '\nversion = "0.5.11"\n', '\nversion = "0.5.12"\n'))
+
+# 0.5.12 compile fix: Music Mha uses its own bounded bytes://mha- artwork
+# store, not upstream's song-cover:// URI. Preserve the source bytes while
+# Mha's LRU owns them, so an evicted texture can be recreated at another size.
+p=root/"src/images.rs";s=p.read_text()
+s=change(s,"#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]\nstruct TextureKey {","const FILE_COVER: &str = \"bytes://mha-\";\n\n#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]\nstruct TextureKey {")
+s=change(s,'if !is_http(uri) && !uri.starts_with("bytes://theme-cover/") && !uri.starts_with("bytes://app-icon/") {','if !is_http(uri) && !uri.starts_with(FILE_COVER) && !uri.starts_with("bytes://theme-cover/") && !uri.starts_with("bytes://app-icon/") {')
+s=change(s,"                for l in loaders.bytes.lock().iter() {\n                    l.forget(uri);\n                }","                if !uri.starts_with(FILE_COVER) {\n                    for l in loaders.bytes.lock().iter() {\n                        l.forget(uri);\n                    }\n                }")
+s=s.replace("song-cover://one","bytes://mha-one").replace("song-cover://two","bytes://mha-two")
+p.write_text(s)
