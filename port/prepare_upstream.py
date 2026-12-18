@@ -4437,3 +4437,379 @@ s=change(s,'if !is_http(uri) && !uri.starts_with("bytes://theme-cover/") && !uri
 s=change(s,"                for l in loaders.bytes.lock().iter() {\n                    l.forget(uri);\n                }","                if !uri.starts_with(FILE_COVER) {\n                    for l in loaders.bytes.lock().iter() {\n                        l.forget(uri);\n                    }\n                }")
 s=s.replace("song-cover://one","bytes://mha-one").replace("song-cover://two","bytes://mha-two")
 p.write_text(s)
+
+# Music Mha 0.5.13
+def edit13(path,fn):
+    p=root/path
+    p.write_text(fn(p.read_text()))
+edit13("Cargo.toml",lambda s:change(s,'\nversion = "0.5.12"\n','\nversion = "0.5.13"\n'))
+def pages13(s):
+    s=change(s,'    if ui.button("Nueva lista").clicked(){app.actions.push(Action::NewPlaylist(Vec::new()));}', '    if super::mha_native::mha_car()&&ui.button("Nueva lista").clicked(){app.actions.push(Action::NewPlaylist(Vec::new()));}')
+    s=change(s,'    mha_tiles(ui,4,cards.len(),|ui,i,r|{','''    if !batch_header(ui,cards.iter().map(|x|x.0.as_str()))&&ui.button("Nueva lista").clicked(){app.actions.push(Action::NewPlaylist(Vec::new()));}
+    mha_tiles(ui,4,cards.len(),|ui,i,r|{''')
+    s=change(s,'    mha_tiles(ui,if artists{5}else{4},visible.len(),|ui,i,r|{','''    if !artists{batch_header(ui,visible.iter().map(|p|p.id.as_str()));}
+    mha_tiles(ui,if artists{5}else{4},visible.len(),|ui,i,r|{''')
+    a=s.index('fn mha_tile(');b=s.index('    if response.clicked()',a)
+    s=s[:b]+'''    if !round && ui.ctx().data(|d|d.get_temp::<bool>(egui::Id::new("batch-enabled"))).unwrap_or(false){
+        let key=egui::Id::new("batch-ids");
+        let now=ui.input(|i|i.time);
+        let timer=response.id.with("timer");
+        let held=if response.is_pointer_button_down_on()&&!ui.input(|i|i.pointer.is_decidedly_dragging()){
+            ui.ctx().data_mut(|d|{let at=d.get_temp::<f64>(timer).unwrap_or(now);d.insert_temp(timer,at);now-at>=0.5})
+        }else{ui.ctx().data_mut(|d|d.remove::<f64>(timer));false};
+        if response.is_pointer_button_down_on(){ui.ctx().request_repaint_after(std::time::Duration::from_millis(45));}
+        let latch=response.id.with("held");
+        let fired=ui.ctx().data(|d|d.get_temp::<bool>(latch)).unwrap_or(false);
+        if held&&!fired{ui.ctx().data_mut(|d|d.insert_temp(latch,true));}
+        if !response.is_pointer_button_down_on(){ui.ctx().data_mut(|d|d.remove::<bool>(latch));}
+        let (active,on)=ui.ctx().data_mut(|d|{
+            let ids=d.get_temp_mut_or_default::<Vec<String>>(key);
+            if (held&&!fired)||(response.clicked()&&!fired&&!ids.is_empty()){
+                if let Some(n)=ids.iter().position(|v|v==id){ids.remove(n);}else{ids.push(id.to_owned());}
+            }
+            (!ids.is_empty(),ids.iter().any(|x|x==id))
+        });
+        if active{
+            let red=Color32::from_rgb(239,45,73);
+            let p=ui.painter();let c=pos2(art.right()-10.,art.top()+10.);
+            if on{p.rect_stroke(art,7.0,egui::Stroke::new(2.,red),egui::StrokeKind::Inside);}
+            p.circle_filled(c,9.,if on{red}else{Color32::from_black_alpha(155)});
+            p.circle_stroke(c,8.7,egui::Stroke::new(1.3,Color32::WHITE));
+            if on{let w=egui::Stroke::new(1.7,Color32::WHITE);p.line_segment([c+vec2(-4.,0.),c+vec2(-1.,3.)],w);p.line_segment([c+vec2(-1.,3.),c+vec2(5.,-3.)],w);}
+        }else if response.clicked()&&!fired&&!ui.ctx().data(|d|d.get_temp::<bool>(egui::Id::new("batch-was-active"))).unwrap_or(false){acts.push(Action::Open(Target::Playlist(id.to_owned())));}
+        return
+    }
+'''+s[b:]
+    return s+'''
+#[cfg(target_os="android")]
+fn batch_header<'a>(ui:&mut Ui,all:impl Iterator<Item=&'a str>)->bool{
+    let key=egui::Id::new("batch-ids");
+    let n=ui.ctx().data_mut(|d|d.get_temp_mut_or_default::<Vec<String>>(key).len());
+    if n==0{return false}
+    ui.horizontal(|ui|{
+        if ui.button("✕").clicked(){ui.ctx().data_mut(|d|d.remove::<Vec<String>>(key));}
+        ui.strong(format!("{n} seleccionados"));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+            if ui.button(RichText::new("Seleccionar todo").color(Color32::from_rgb(255,80,103))).clicked(){
+                ui.ctx().data_mut(|d|d.insert_temp(key,all.map(str::to_owned).collect::<Vec<_>>()));
+            }
+        });
+    });
+    true
+}
+#[cfg(target_os="android")]
+pub(super) fn batch_panel(app:&mut App,ui:&mut Ui){
+    let tab=match &app.page{Page::Library(LibTab::Albums)=>1u8,Page::Library(LibTab::Playlists)=>2u8,_=>0};
+    let tab=if app.np_open||super::mha_native::mha_car(){0}else{tab};
+    let key=egui::Id::new("batch-ids");
+    let active=ui.ctx().data_mut(|d|{
+        let k=key.with("tab");if d.get_temp::<u8>(k)!=Some(tab){d.remove::<Vec<String>>(key);d.insert_temp(k,tab);}
+        d.insert_temp(egui::Id::new("batch-enabled"),tab!=0);
+        let yes=!d.get_temp_mut_or_default::<Vec<String>>(key).is_empty();
+        d.insert_temp(egui::Id::new("batch-was-active"),yes);yes
+    });
+    if !active{return}
+    egui::Panel::bottom("batch-actions").exact_size(54.).show(ui,|ui|{
+        ui.horizontal(|ui|{
+            let w=(ui.available_width()-ui.spacing().item_spacing.x)/2.;
+            let zip=ui.add_sized([w,42.],egui::Button::new("↓  Guardar ZIP")).clicked();
+            let lan=ui.add_sized([w,42.],egui::Button::new("Compartir por WiFi")).clicked();
+            if zip||lan{
+                let ids=ui.ctx().data(|d|d.get_temp::<Vec<String>>(key)).unwrap_or_default();
+                let mut groups=Vec::new();let mut missing=0;
+                for id in &ids{if let Some(mut p)=super::mha_local::playlist(app,id){
+                    let n=p.tracks.len();p.tracks.retain(|t|crate::downloads::mha_index_has(&t.id));missing+=n-p.tracks.len();
+                    if !p.tracks.is_empty(){groups.push(p);}
+                }}
+                if groups.is_empty(){app.toast("No hay canciones descargadas en la selección");return}
+                if zip{if !crate::downloads::batch_zip(groups){app.toast("Hay otro ZIP en curso");return}}
+                else{super::mha_lan::batch_send(groups);}
+                if missing>0{app.toast(format!("{missing} pistas sin descargar se omitieron"));}
+                ui.ctx().data_mut(|d|d.remove::<Vec<String>>(key));
+            }
+        });
+    });
+}
+'''
+edit13('src/ui/pages.rs',pages13)
+edit13('src/ui/mod.rs',lambda s:change(s,'            egui::CentralPanel::default()', '''            #[cfg(target_os="android")]
+            pages::batch_panel(self,ui);
+            egui::CentralPanel::default()'''))
+
+def zip13(s):
+    s=change(s,'fn mha_zip_collection(id:&str,title:&str,tracks:&[Track])->anyhow::Result<Vec<serde_json::Value>>{','''fn mha_zip_collection(id:&str,title:&str,tracks:&[Track])->anyhow::Result<Vec<serde_json::Value>>{
+    zip_at(id,title,tracks,crate::data_dir().join("mha-zip-staging"))
+}
+#[cfg(target_os="android")]
+fn zip_at(id:&str,title:&str,tracks:&[Track],stage:PathBuf)->anyhow::Result<Vec<serde_json::Value>>{''')
+    s=change(s,'    let stage=crate::data_dir().join("mha-zip-staging");','')
+    return s+'''
+#[cfg(target_os="android")]
+pub fn batch_zip(groups:Vec<crate::mha_library::Playlist>)->bool{
+    if !mha_zip_acquire(){return false}
+    mha_zip_write_status("Preparando colecciones…");
+    std::thread::spawn(move||{
+        let result=(||->anyhow::Result<()>{
+            let stage=crate::data_dir().join("mha-zip-staging");
+            if stage.exists(){std::fs::remove_dir_all(&stage)?;}
+            let mut output=Vec::new();
+            for (i,p) in groups.iter().enumerate(){
+                let prefix=format!("{:02} - {}",i+1,mha_zip_component(&p.title,"Colección"));
+                for mut entry in zip_at(&p.id,&p.title,&p.tracks,stage.join(i.to_string()))?{
+                    let name=format!("{prefix}/{}",entry["name"].as_str().unwrap_or_default());
+                    entry["name"]=serde_json::Value::String(name);output.push(entry);
+                }
+            }
+            mha_zip_manifest(format!("Music Mha - {} colecciones",groups.len()),output,None);Ok(())
+        })();
+        if let Err(e)=result{mha_zip_finish_error(&format!("ZIP: {e}"));}
+    });true
+}
+'''
+edit13('src/downloads.rs',zip13)
+def lan13(s):
+    s=change(s,'    *PLAN.lock().unwrap()=Some((title,tracks,list));','''    BATCH.lock().unwrap().clear();
+    *PLAN.lock().unwrap()=Some((title,tracks,list));''')
+    s=change(s,'    let (audio,videos,lyrics)=*OPTIONS.lock().unwrap();','''    let groups=BATCH.lock().unwrap().clone();
+    let (mut audio,videos,lyrics)=*OPTIONS.lock().unwrap();
+    if !groups.is_empty(){audio=true;}''')
+    s=change(s,'if hello["protocol"]!="MHA2"', 'if hello["protocol"]!="MHA2"&&hello["protocol"]!="MHA3"')
+    s=change(s,'return receive_files(&mut s,count,&title,hello["playlist"].as_bool().unwrap_or(false))','''let groups:Vec<(String,Vec<String>)>=if hello["protocol"]=="MHA3"{serde_json::from_value(hello["groups"].clone())?}else{Vec::new()};
+                        anyhow::ensure!(groups.len()<=5000&&groups.iter().all(|(n,_)|n.len()<=1024),"Selección inválida");
+                        return receive_files(&mut s,count,&title,hello["playlist"].as_bool().unwrap_or(false),groups)''')
+    s=change(s,'count:u64,title:&str,list:bool)', 'count:u64,title:&str,list:bool,groups:Vec<(String,Vec<String>)>)')
+    s=change(s,'    if list&&!tracks.is_empty(){crate::mha_library::create(title,tracks)?;}','''    if !groups.is_empty(){
+        let map=tracks.into_iter().map(|t|(t.id.clone(),t)).collect::<std::collections::HashMap<_,_>>();
+        let mut total=0usize;
+        for (name,ids) in groups{
+            total+=ids.len();anyhow::ensure!(total<=250000,"Demasiadas pistas");
+            let ordered=ids.iter().filter_map(|id|map.get(id).cloned()).collect::<Vec<_>>();
+            if !ordered.is_empty(){crate::mha_library::create(&name,ordered)?;}
+        }
+    }else if list&&!tracks.is_empty(){crate::mha_library::create(title,tracks)?;}''')
+    s=change(s,'{"protocol":"MHA2","count":items.len(),"title":title,"playlist":list}', '{"protocol":if groups.is_empty(){"MHA2"}else{"MHA3"},"groups":groups,"count":items.len(),"title":title,"playlist":list}')
+    s=change(s,'ui.checkbox(&mut o.0,"Música");','if BATCH.lock().unwrap().is_empty(){ui.checkbox(&mut o.0,"Música");}else{ui.label("Música incluida");}')
+    return s+'''
+static BATCH:Mutex<Vec<(String,Vec<String>)>>=Mutex::new(Vec::new());
+pub(super) fn batch_send(groups:Vec<crate::mha_library::Playlist>){
+    if BUSY.load(Ordering::Acquire){status("Transferencia ocupada");return}
+    let meta=groups.iter().map(|p|(p.title.clone(),p.tracks.iter().map(|t|t.id.clone()).collect())).collect::<Vec<_>>();
+    let title=format!("{} colecciones · Music Mha 0.5.13+",groups.len());
+    LINK.lock().unwrap().take();
+    send(title,groups.into_iter().flat_map(|p|p.tracks).collect(),false);
+    *BATCH.lock().unwrap()=meta;
+}
+'''
+edit13('src/ui/mha_lan.rs',lan13)
+
+def native13(s):
+    s=change(s,'cp_now.duration_since(at)>=Duration::from_secs(5)','cp_now.duration_since(at)>=Duration::from_secs(3)')
+    s=change(s,'    mha_update_layout(ctx);','''    mha_update_layout(ctx);
+    let boot=egui::Id::new("mha-auto-boot13");
+    if ctx.content_rect().width()>80. && !ctx.data(|d|d.get_temp::<bool>(boot)).unwrap_or(false){
+        ctx.data_mut(|d|d.insert_temp(boot,true));
+        if mha_car()&&app.current().is_some(){
+            if crate::downloads::opt13("player"){app.np_open=true;app.np_tab=NpTab::Art;}
+            if !crate::downloads::opt13("position"){app.resume_at=Some(Duration::ZERO);}
+            if crate::downloads::opt13("play")&&!app.playing()&&!app.buffering{app.toggle();}
+        }
+    }
+    if crate::data_dir().join("mha-recheck-index").is_file()&&std::fs::remove_file(crate::data_dir().join("mha-recheck-index")).is_ok(){crate::downloads::recover13();}
+''')
+    s=change(s,'    ui.horizontal_wrapped(|ui|{ui.label("Interfaz");','''    for (key,label) in [("player","Auto · Abrir el reproductor"),("play","Auto · Reproducir al iniciar"),("position","Auto · Continuar desde la última posición")]{
+        option13(ui,key,label);
+    }
+    ui.horizontal_wrapped(|ui|{ui.label("Interfaz");''')
+    return s+'''
+pub(super) fn option13(ui:&mut egui::Ui,key:&str,label:&str){
+    let mut value=crate::downloads::opt13(key);
+    if ui.checkbox(&mut value,label).changed(){
+        let _=std::fs::write(crate::data_dir().join(format!("mha-opt-{key}")),if value{"1"}else{"0"});
+    }
+}
+'''
+edit13("src/ui/mha_native.rs",native13)
+def storage13(s):
+    s=change(s,'    (text.starts_with("/storage/")||text.starts_with("/mnt/media_rw/"))','''    if own13(&p){return p.is_dir()}
+    (text.starts_with("/storage/")||text.starts_with("/mnt/media_rw/"))''')
+    s=change(s,'    let name=p.to_string_lossy();\n    ((name.starts_with','''    if own13(&p){return Some(p)}
+    let name=p.to_string_lossy();
+    ((name.starts_with''')
+    return s+'''
+pub fn opt13(key:&str)->bool{
+    std::fs::read_to_string(crate::data_dir().join(format!("mha-opt-{key}"))).as_deref().ok()!=Some("0")
+}
+fn own13(p:&Path)->bool{
+    p.starts_with("/storage")&&p.ends_with("Android/data/com.hacktex.ytmrs.port/files/Music Mha")&&!p.components().any(|c|matches!(c,std::path::Component::ParentDir))
+}
+pub fn recover13(){
+    std::thread::spawn(||{
+        let check={let st=STATE.read().unwrap();st.index.iter().filter(|(id,_)|st.gone.contains(*id)).map(|(id,e)|(id.clone(),e.path.clone())).collect::<Vec<_>>()};
+        let back=check.into_iter().filter(|(_,p)|p.is_file()).collect::<Vec<_>>();
+        if !back.is_empty(){let mut st=STATE.write().unwrap();for (id,_) in back{st.gone.remove(&id);}st.relink();LOOKS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
+    });
+}
+'''
+edit13('src/downloads.rs',storage13)
+def act13(s):
+    s=change(s,'        super.onCreate(state);','''        file("mha-storage-report").delete();
+        super.onCreate(state);''')
+    s=change(s,'        publishNetwork();','''        publishNetwork();
+        storage13();''')
+    s=change(s,'    private String lastNetwork="";','''    private long nextStorage=0;
+    private volatile boolean probing=false;
+    private volatile String verified="";
+    private void storage13(){
+        if(file("mha-manage13").delete()&&Build.VERSION.SDK_INT>=30){
+            try{startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,Uri.parse("package:"+getPackageName())));}
+            catch(Exception e){try{startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));}catch(Exception ignored){pick();}}
+        }
+        if(file("mha-probe13").delete()){verified="";nextStorage=0;}
+        if(probing||SystemClock.elapsedRealtime()<nextStorage)return;
+        probing=true;nextStorage=SystemClock.elapsedRealtime()+5000;
+        new Thread(()->{
+            try{
+                org.json.JSONArray drives=new org.json.JSONArray();
+                StorageManager sm=getSystemService(StorageManager.class);
+                for(File f:getExternalFilesDirs(null)){
+                    if(f==null||!Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(f)))continue;
+                    StorageVolume volume=sm.getStorageVolume(f);
+                    String label=volume==null?f.toString():volume.getDescription(this);
+                    File music=new File(f,"Music Mha");
+                    drives.put(new JSONObject().put("name",label).put("path",music.getAbsolutePath()));
+                }
+                MhaMediaService.atomic(file("mha-drives13"),drives.toString());
+                File marker=file("mha-shared-folder.txt");
+                File dir=marker.isFile()?new File(new String(Files.readAllBytes(marker.toPath()),java.nio.charset.StandardCharsets.UTF_8)):file("music");
+                if(!marker.isFile())dir.mkdirs();
+                boolean ok=dir.getPath().equals(verified)&&dir.canWrite()&&dir.isDirectory();
+                if(!ok){
+                    ok=writable(dir);
+                    if(ok){verified=dir.getPath();file("mha-recheck-index").createNewFile();}
+                    else verified="";
+                    MhaMediaService.diag(this,"storage_probe writable="+ok+" readable="+dir.canRead()+" persisted="+getContentResolver().getPersistedUriPermissions().size());
+                }
+                String report=(ok?"Escritura disponible":"Sin escritura · revisa la unidad o el permiso")+(dir.canRead()?" · Lectura disponible":" · Sin lectura");
+                MhaMediaService.atomic(file("mha-storage-report"),report);
+            }catch(Exception e){MhaMediaService.diag(this,"storage_error "+e.getClass().getSimpleName());}
+            finally{probing=false;}
+        },"mha-volume-check").start();
+    }
+    private String lastNetwork="";''')
+    s=change(s,'handler.removeCallbacks(poll);handler.post(poll);','nextStorage=0;verified="";handler.removeCallbacks(poll);handler.post(poll);')
+    s=change(s,'            case android.view.KeyEvent.KEYCODE_MEDIA_NEXT:', '''            case android.view.KeyEvent.KEYCODE_HEADSETHOOK:cmd="toggle";break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:cmd="next";break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_REWIND:cmd="prev";break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_NEXT:''')
+    return change(s,'    @Override public boolean dispatchKeyEvent(android.view.KeyEvent e){','''    @Override public boolean dispatchKeyEvent(android.view.KeyEvent e){
+        if(MhaMediaService.routeKey(this,e))return true;''')
+edit13("mha-native/MhaActivity.java",act13)
+def service13(s):
+    s=change(s,'    static void sendCommand(Context context,String c){','''    private static long lastAt;
+    private static String lastCmd="";
+    static boolean routeKey(Context c,android.view.KeyEvent e){
+        if(e==null)return false;
+        String cmd;
+        switch(e.getKeyCode()){
+            case 85:case 79:cmd="toggle";break;
+            case 126:cmd="play";break;
+            case 86:case 127:cmd="pause";break;
+            case 87:case 90:cmd="next";break;
+            case 88:case 89:cmd="prev";break;
+            default:return false;
+        }
+        if(e.getAction()==0&&e.getRepeatCount()==0)sendCommand(c,cmd);
+        return true;
+    }
+    static synchronized void sendCommand(Context context,String c){
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(c.matches("play|pause|toggle|next|prev")){
+            if(now-lastAt<180&&(lastCmd.equals(c)||(lastCmd.matches("play|pause|toggle")&&c.matches("play|pause|toggle")&&(lastCmd.equals("toggle")||c.equals("toggle")))))return;
+            lastCmd=c;lastAt=now;diag(context,"media_key "+c);
+        }''')
+    s=change(s,'            @Override public void onPlay(){','''            @Override public boolean onMediaButtonEvent(Intent intent){
+                android.view.KeyEvent e=intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                return routeKey(MhaMediaService.this,e)||super.onMediaButtonEvent(intent);
+            }
+            @Override public void onFastForward(){command("next");}
+            @Override public void onRewind(){command("prev");}
+            @Override public void onPlay(){''')
+    return s.replace('PlaybackState.ACTION_PLAY_PAUSE|','PlaybackState.ACTION_PLAY_PAUSE|PlaybackState.ACTION_FAST_FORWARD|PlaybackState.ACTION_REWIND|')
+edit13("mha-native/MhaMediaService.java",service13)
+
+def prefs13(s):
+    return change(s,'    ui.label("Carpeta de descargas");','''    let base=crate::data_dir();
+    ui.label("Carpeta de descargas");
+    ui.label(std::fs::read_to_string(base.join("mha-storage-report")).unwrap_or_else(|_|"Comprobando almacenamiento…".to_owned()));
+    if ui.button("Verificar lectura y escritura").clicked(){let _=std::fs::write(base.join("mha-probe13"),b"1");}
+    if ui.button("Gestionar permisos").clicked(){let _=std::fs::write(base.join("mha-manage13"),b"1");}
+    if let Ok(bytes)=std::fs::read(base.join("mha-drives13")){
+        if let Ok(drives)=serde_json::from_slice::<Vec<serde_json::Value>>(&bytes){
+            for drive in drives{
+                let Some(path)=drive["path"].as_str()else{continue};
+                let name=drive["name"].as_str().unwrap_or("Unidad");
+                if ui.button(format!("Usar carpeta propia · {name}")).clicked(){
+                    let p=std::path::PathBuf::from(path);
+                    match std::fs::create_dir_all(&p).map_err(anyhow::Error::from).and_then(|_|crate::downloads::select_shared_folder(p)){
+                        Ok(())=>{let _=std::fs::write(base.join("mha-probe13"),b"1");app.toast("Unidad actualizada para nuevas descargas");}
+                        Err(e)=>app.toast(format!("Unidad inaccesible: {e}"))
+                    }
+                }
+            }
+            ui.label("Android elimina las carpetas propias al desinstalar. Respalda tu música antes.");
+        }
+    }
+    for (k,title) in [("cellular","Descargar audio con datos móviles"),("wifi","Descargar audio por Wi-Fi"),("recover","Reanudar descargas de audio al iniciar")]{
+        super::mha_native::option13(ui,k,title);
+    }
+    if let Ok(net)=std::fs::read_to_string(base.join("mha-network-state.txt")){
+        ui.label(format!("Red activa: {}",net.split('|').nth(1).unwrap_or("—")));
+    }
+    if let Ok(msg)=std::fs::read_to_string(base.join("mha-last13")){ui.label(msg);}
+    ui.label("Destino actual");''')
+edit13("src/ui/pages.rs",prefs13)
+def net13(s):
+    sig='    async fn download(&self, t: &Track, for_video: Option<String>, behind_player: bool, folder: Option<crate::downloads::ListFolder>) -> anyhow::Result<(PathBuf, bool)> {'
+    s=change(s,sig,sig+'''
+        for attempt in 0..3{
+            let net=net13();
+            anyhow::ensure!(allowed13(&net),"Red desactivada para descargas");
+            let before=crate::proxy::mha_route_generation();
+            let r=self.download_once13(t,for_video.clone(),behind_player,folder.clone()).await;
+            let Err(ref e)=r else{let _=std::fs::remove_file(crate::data_dir().join("mha-last13"));return r};
+            let kind=mha_failure(e);
+            let changed=before!=crate::proxy::mha_route_generation();
+            let msg=format!("Descarga · {net} · {kind} · intento {}",attempt+1);
+            crate::mha_diag::event("download_attempt",&msg);
+            let _=std::fs::write(crate::data_dir().join("mha-last13"),&msg);
+            if attempt==2||(!changed&&!matches!(kind,"network"|"timeout"|"incomplete_audio")){return r}
+            tokio::time::sleep(std::time::Duration::from_secs(2+attempt*3)).await;
+        }
+        unreachable!()
+    }
+'''+sig.replace('fn download(','fn download_once13('))
+    s=change(s,'while MHA_DOWNLOAD_PAUSED.load(std::sync::atomic::Ordering::Relaxed) {','while MHA_DOWNLOAD_PAUSED.load(std::sync::atomic::Ordering::Relaxed)||!ready13() {')
+    s=change(s,'        let mut q=self.batch.lock().unwrap();\n        if !q.wanted.is_empty(){return}','''        if !crate::downloads::opt13("recover"){restored.mha_paused=true;}
+        let mut q=self.batch.lock().unwrap();
+        if !q.wanted.is_empty(){return}''')
+    s=change(s,'std::time::Duration::from_secs(mha_timeout()),&mut task','std::time::Duration::from_secs(if net13()=="cellular"{mha_timeout().max(180)}else{mha_timeout()}),&mut task')
+    return s+'''
+fn net13()->String{
+    std::fs::read_to_string(crate::data_dir().join("mha-network-state.txt")).unwrap_or_default().split('|').nth(1).unwrap_or("unknown").to_owned()
+}
+fn allowed13(n:&str)->bool{
+    match n{"cellular"|"wifi"=>crate::downloads::opt13(n),"offline"=>false,_=>true}
+}
+fn ready13()->bool{
+    if !allowed13(&net13()){return false}
+    let base=crate::data_dir();
+    if base.join("mha-shared-folder.txt").exists(){
+        return std::fs::read_to_string(base.join("mha-storage-report")).is_ok_and(|v|v.starts_with("Escritura disponible"))
+    }
+    true
+}
+'''
+edit13('src/backend.rs',net13)
+edit13('src/ui/mod.rs',lambda s:change(s,'    fn nav_back(&mut self, ctx: &egui::Context) {','''    fn nav_back(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os="android")]
+        if ctx.data_mut(|d|{let ids=d.get_temp_mut_or_default::<Vec<String>>(egui::Id::new("batch-ids"));let active=!ids.is_empty();ids.clear();active}){return}'''))
