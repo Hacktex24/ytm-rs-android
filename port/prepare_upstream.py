@@ -4462,9 +4462,10 @@ def pages13(s):
         let fired=ui.ctx().data(|d|d.get_temp::<bool>(latch)).unwrap_or(false);
         if held&&!fired{ui.ctx().data_mut(|d|d.insert_temp(latch,true));}
         if !response.is_pointer_button_down_on(){ui.ctx().data_mut(|d|d.remove::<bool>(latch));}
+        let tapped=response.clicked();
         let (active,on)=ui.ctx().data_mut(|d|{
             let ids=d.get_temp_mut_or_default::<Vec<String>>(key);
-            if (held&&!fired)||(response.clicked()&&!fired&&!ids.is_empty()){
+            if (held&&!fired)||(tapped&&!fired&&!ids.is_empty()){
                 if let Some(n)=ids.iter().position(|v|v==id){ids.remove(n);}else{ids.push(id.to_owned());}
             }
             (!ids.is_empty(),ids.iter().any(|x|x==id))
@@ -4640,7 +4641,7 @@ pub fn opt13(key:&str)->bool{
     std::fs::read_to_string(crate::data_dir().join(format!("mha-opt-{key}"))).as_deref().ok()!=Some("0")
 }
 fn own13(p:&Path)->bool{
-    p.starts_with("/storage")&&p.ends_with("Android/data/com.hacktex.ytmrs.port/files/Music Mha")&&!p.components().any(|c|matches!(c,std::path::Component::ParentDir))
+    p.starts_with("/storage")&&(p.ends_with("Android/data/com.hacktex.ytmrs.port/files/Music Mha")||p.ends_with("Android/data/com.hacktex.ytmrs.port.preview13/files/Music Mha"))&&!p.components().any(|c|matches!(c,std::path::Component::ParentDir))
 }
 pub fn recover13(){
     std::thread::spawn(||{
@@ -4813,3 +4814,135 @@ edit13('src/backend.rs',net13)
 edit13('src/ui/mod.rs',lambda s:change(s,'    fn nav_back(&mut self, ctx: &egui::Context) {','''    fn nav_back(&mut self, ctx: &egui::Context) {
         #[cfg(target_os="android")]
         if ctx.data_mut(|d|{let ids=d.get_temp_mut_or_default::<Vec<String>>(egui::Id::new("batch-ids"));let active=!ids.is_empty();ids.clear();active}){return}'''))
+
+# Provide an additional isolated build so a changed ephemeral debug key never
+# requires removing an existing installation just to verify the new version.
+edit13("mha-native/repackage.py",lambda s:s+'''
+m.set("package","com.hacktex.ytmrs.port.preview13")
+app.set(a("label"),"Music Mha 0.5.13 Prueba")
+activity.set(a("label"),"Music Mha 0.5.13 Prueba")
+app.find("provider").set(a("authorities"),"com.hacktex.ytmrs.port.preview13.shareaudio")
+tree.write(work/"AndroidManifest.xml",encoding="utf-8",xml_declaration=True)
+trial=work/"preview.apk"
+subprocess.run([str(tools/"aapt"),"package","-f","-F",str(trial),"-M",str(work/"AndroidManifest.xml"),"-I",str(jar),"-S",str(root/"android-res")],check=True)
+with zipfile.ZipFile(apk) as original,zipfile.ZipFile(trial,"a") as out:
+    for e in original.infolist():
+        if (e.filename.startswith(("lib/","assets/")) or e.filename=="classes.dex") and not e.is_dir():
+            out.writestr(e,original.read(e))
+extra=Path(os.environ.get("GITHUB_WORKSPACE",str(root.parent)))/"dist"
+extra.mkdir(exist_ok=True)
+preview=extra/"Music-Mha-0.5.13-Prueba-paralela.apk"
+subprocess.run([str(tools/"zipalign"),"-P","16","-f","4",str(trial),str(aligned)],check=True)
+subprocess.run([str(tools/"apksigner"),"sign","--ks",str(key),"--ks-key-alias","androiddebugkey","--ks-pass","pass:android","--key-pass","pass:android","--out",str(preview),str(aligned)],check=True)
+subprocess.run([str(tools/"apksigner"),"verify","--verbose",str(preview)],check=True)
+assert "com.hacktex.ytmrs.port.preview13" in subprocess.check_output([str(tools/"aapt"),"dump","badging",str(preview)],text=True)
+''')
+def extra13(s):
+    s=change(s,'            for t in tracks{','''            let multi=!groups.is_empty();
+            for t in tracks{''')
+    s=change(s,'                if videos{if let Some((v,p,m))','''                if multi{
+                    let p=crate::mha_art::track_file(&t.id);
+                    if p.is_file(){items.push(Item{track:t.clone(),path:p,kind:"art".into(),ext:"png".into(),video:None,meta:serde_json::Value::Null});}
+                }
+                if videos{if let Some((v,p,m))''')
+    s=change(s,'match kind{"audio"=>ext_ok(ext)', 'match kind{"art"=>ext=="png"&&len<=16*1024*1024,"audio"=>ext_ok(ext)')
+    s=change(s,'let exists=match kind{"audio"=>','let exists=match kind{"art"=>crate::mha_art::track_file(&t.id).is_file(),"audio"=>')
+    s=change(s,'            "audio"=>crate::downloads::mha_lan_import','''            "art"=>{crate::mha_art::save(&t.id,&[],&std::fs::read(&ready)?);Ok(())},
+            "audio"=>crate::downloads::mha_lan_import''')
+    s=change(s,'            PLAN.lock().unwrap().take();status(format!("Enviado:', '            BATCH.lock().unwrap().clear();PLAN.lock().unwrap().take();status(format!("Enviado:')
+    s=change(s,'            if !ordered.is_empty(){crate::mha_library::create(&name,ordered)?;}','''            if !ordered.is_empty(){
+                let duplicate=crate::mha_library::same13(&name,&ordered);
+                if !duplicate{crate::mha_library::create(&name,ordered)?;}
+            }''')
+    return s
+edit13("src/ui/mha_lan.rs",extra13)
+edit13("src/mha_library.rs",lambda s:s+'''
+pub fn same13(title:&str,tracks:&[Track])->bool{
+    state().lock().unwrap().lists.iter().any(|p|p.title==title&&p.tracks.iter().map(|t|&t.id).eq(tracks.iter().map(|t|&t.id)))
+}
+''')
+
+def polish13(s):
+    s=change(s,'if ui.button("✕").clicked()', 'if widgets::icon_button(ui,icon::X,18.,"Cancelar selección",false).clicked()')
+    s=change(s,'            let zip=ui.add_sized([w,42.],egui::Button::new("↓  Guardar ZIP")).clicked();\n            let lan=ui.add_sized([w,42.],egui::Button::new("Compartir por WiFi")).clicked();','''            let action=|ui:&mut Ui,label:&str,wifi:bool|{
+                let (r,hit)=ui.allocate_exact_size(vec2(w,42.),Sense::click());
+                let p=ui.painter();let ink=theme::text();
+                p.rect_filled(r,12.,Color32::from_white_alpha(if hit.hovered(){45}else{25}));
+                p.rect_stroke(r,12.,egui::Stroke::new(1.,Color32::from_white_alpha(30)),egui::StrokeKind::Inside);
+                let font=theme::bold(if w<158.{12.}else{14.});
+                let text=p.layout(label.to_owned(),font,ink,(w-24.).max(1.));
+                let x=r.center().x-(text.size().x+23.)/2.;
+                let c=pos2(x+8.,r.center().y);
+                if wifi{
+                    p.circle_filled(c+vec2(0.,5.),1.6,ink);
+                    for radius in [5.0f32,9.,13.]{
+                        let points=(0..=12).map(|i|{let angle=(i as f32-6.)*0.13;c+vec2(radius*angle.sin(),6.-radius*angle.cos())}).collect::<Vec<_>>();
+                        p.add(egui::Shape::line(points,egui::Stroke::new(1.6,ink)));
+                    }
+                }else{widgets::icon_at(ui,c,icon::DOWNLOAD,19.,ink);}
+                p.galley(pos2(x+23.,r.center().y-text.size().y/2.),text,ink);
+                hit.clicked()
+            };
+            let zip=action(ui,"Guardar ZIP",false);
+            let lan=action(ui,"Compartir por WiFi",true);''')
+    return s
+edit13('src/ui/pages.rs',polish13)
+def background13(s):
+    s=change(s,'    private String lastNetwork="";\n    private void publishNetwork(){','''    private static String lastNetwork="";
+    static synchronized void publishNetwork(Context owner){''')
+    s=change(s,'android.net.ConnectivityManager cm=getSystemService(', 'android.net.ConnectivityManager cm=owner.getSystemService(')
+    s=change(s,'if(!key.equals(lastNetwork)){MhaMediaService.atomic(file("mha-network-state.txt"),key);','if(!key.equals(lastNetwork)||!new File(owner.getFilesDir(),"mha-network-state.txt").exists()){MhaMediaService.atomic(new File(owner.getFilesDir(),"mha-network-state.txt"),key);')
+    s=change(s,'        publishNetwork();','        publishNetwork(MhaActivity.this);')
+    s=change(s,'        super.onCreate(state);','        publishNetwork(this);\n        super.onCreate(state);')
+    s=change(s,'setIntent(i);handleLaunch(i);','''setIntent(i);
+        if(Intent.ACTION_MAIN.equals(i.getAction())&&i.hasCategory(Intent.CATEGORY_LAUNCHER))MhaMediaService.sendCommand(this,"auto_open13");
+        handleLaunch(i);''')
+    return s
+edit13("mha-native/MhaActivity.java",background13)
+edit13("mha-native/MhaDownloadService.java",lambda s:change(s,'        JSONObject s=state();long now=', '        MhaActivity.publishNetwork(MhaDownloadService.this);\n        JSONObject s=state();long now='))
+edit13("src/ui/mha_native.rs",lambda s:change(s,'                "open_downloads"=>','''                "auto_open13" if mha_car()&&app.current().is_some()=>{
+                    if crate::downloads::opt13("player"){app.np_open=true;app.np_tab=NpTab::Art;}
+                    if crate::downloads::opt13("play")&&!app.playing()&&!app.buffering{app.toggle();}
+                },
+                "open_downloads"=>'''))
+
+# Bounded batch metadata, downloaded covers and stable playlist ordering.
+def collections13(s):
+    s=s.replace('Vec<(String,Vec<String>)>','Vec<(String,String,Vec<String>)>')
+    s=change(s,'groups.iter().all(|(n,_)|n.len()<=1024)','groups.iter().all(|(id,n,_)|id.len()<=1024&&n.len()<=1024)')
+    s=change(s,'groups.iter().map(|p|(p.title.clone(),','groups.iter().map(|p|(p.id.clone(),p.title.clone(),')
+    s=change(s,'        for (name,ids) in groups{','        for (origin,name,ids) in groups{')
+    s=change(s,'            if !ordered.is_empty(){','''            if origin.starts_with("mha:album:"){continue}
+            if !ordered.is_empty(){''')
+    s=change(s,'            let multi=!groups.is_empty();','''            let multi=!groups.is_empty();
+            if multi{
+                let by_id=tracks.iter().map(|t|(t.id.as_str(),t)).collect::<std::collections::HashMap<_,_>>();
+                for (origin,_,ids) in &groups{
+                    let Some(t)=ids.first().and_then(|id|by_id.get(id.as_str()).copied())else{continue};
+                    if let Some(path)=crate::mha_art::mha_zip_cover(origin,std::slice::from_ref(t)){
+                        items.push(Item{track:t.clone(),path,kind:"collection".into(),ext:"png".into(),video:None,meta:serde_json::json!(origin)});
+                    }
+                }
+            }''')
+    s=change(s,'    for i in 0..count{','''    let mut covers=std::collections::HashMap::new();
+    for i in 0..count{''')
+    s=change(s,'match kind{"art"=>ext=="png"', 'match kind{"collection"|"art"=>ext=="png"')
+    s=change(s,'            "art"=>{crate::mha_art::save','''            "collection"=>{
+                let origin=head["meta"].as_str().unwrap_or("");
+                anyhow::ensure!(groups.iter().any(|(k,_,_)|k==origin),"Portada sin colección");
+                let tmp=staging.join(format!("cover-{hash}.png"));
+                std::fs::rename(&ready,&tmp)?;covers.insert(origin.to_owned(),tmp);Ok(())
+            },
+            "art"=>{crate::mha_art::save''')
+    s=change(s,'            if origin.starts_with("mha:album:"){continue}', '''            let cover=covers.get(&origin).and_then(|p|std::fs::read(p).ok());
+            if origin.starts_with("mha:album:"){
+                if let Some(bytes)=cover{crate::mha_art::save_collection(&origin,&bytes);}
+                continue
+            }''')
+    s=change(s,'if !duplicate{crate::mha_library::create(&name,ordered)?;}','''if !duplicate{let id=crate::mha_library::create(&name,ordered)?;
+                    if let Some(bytes)=cover{crate::mha_art::save_collection(&id,&bytes);}
+                }''')
+    s=change(s,'    }else if list&&!tracks.is_empty(){','''        for p in covers.values(){let _=std::fs::remove_file(p);}
+    }else if list&&!tracks.is_empty(){''')
+    return s
+edit13("src/ui/mha_lan.rs",collections13)
