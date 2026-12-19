@@ -24,6 +24,7 @@ jobs:
           test "$(git -C upstream rev-parse HEAD)" = "36fce0220f93b44c2faa0b5a9e34e61fe7b191fa"
           git -C upstream submodule update --init --recursive
           python3 port/prepare_upstream.py upstream
+          python3 port/drive14.py upstream
           git -C upstream diff > "$RUNNER_TEMP/android-port.patch"
       - name: Configure Android Rust toolchain
         run: |
@@ -107,7 +108,7 @@ jobs:
           fi
           TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           mkdir -p dist
-          OUT="$GITHUB_WORKSPACE/dist/ytm-rs-android-full-port-arm64-debug.apk"
+          OUT="$GITHUB_WORKSPACE/dist/Music-Mha-0.5.14.apk"
           if "$TOOLS/apksigner" verify --verbose "$APK"; then
             cp "$APK" "$OUT"
           else
