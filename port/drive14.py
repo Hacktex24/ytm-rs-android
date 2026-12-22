@@ -74,3 +74,101 @@ DRIVE_JAVA14='    private static final String MHA_BROKER="https://playdrive-sync
 edit13("mha-native/MhaActivity.java",drive_activity14)
 
 edit13("mha-native/repackage.py",lambda s:s.split('\nm.set("package","com.hacktex.ytmrs.port.preview13")',1)[0]+"\n")
+
+# Android library and Drive revision
+edit13("Cargo.toml",lambda s:s.replace('version = "0.5.14"','version = "0.5.15"',1))
+def service15(s):
+    s=s.replace('        file("mha-drive-go").delete();','''        if(file("mha-offline").exists())return;
+        try{startForegroundService(new Intent(this,DriveService.class));}
+        catch(Exception ex){mhaDriveStatus("Abre la aplicación para subir a Drive");return;}
+        file("mha-drive-go").delete();''')
+    s=s.replace('if(file("mha-drive-cancel").exists())','if(file("mha-offline").exists()||file("mha-drive-cancel").exists())')
+    s=s.replace('mhaUploadFile(parent,name,new File','driveStep=k;driveCount=items.length();mhaUploadFile(parent,name,new File')
+    return s[:s.rfind('}')]+r'''
+    static volatile int driveStep,driveCount;
+    public static class DriveService extends android.app.Service {
+        final Handler h=new Handler(Looper.getMainLooper());
+        public IBinder onBind(Intent i){return null;}
+        private Notification notice(String text,boolean active){
+            return new Notification.Builder(this,"mha_drive")
+                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setContentTitle("Music Mha · Google Drive").setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setOnlyAlertOnce(true).setOngoing(active).setProgress(active?driveCount:0,active?driveStep:0,active&&driveCount==0)
+                .setContentIntent(PendingIntent.getActivity(this,7155,new Intent(this,MhaActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT)).build();
+        }
+        final Runnable update=new Runnable(){public void run(){
+            String status="Preparando carga";
+            try{status=new String(Files.readAllBytes(new File(getFilesDir(),"mha-drive-status.txt").toPath()),"UTF-8");}catch(Exception ignored){}
+            boolean active=mhaDriveRunning;
+            getSystemService(NotificationManager.class).notify(7155,notice(status,active));
+            if(active)h.postDelayed(this,1200);else{stopForeground(STOP_FOREGROUND_DETACH);stopSelf();}
+        }};
+        public int onStartCommand(Intent i,int flags,int id){
+            getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("mha_drive","Subidas a Drive",NotificationManager.IMPORTANCE_LOW));
+            startForeground(7155,notice("Preparando carga",true));h.removeCallbacks(update);h.post(update);return START_NOT_STICKY;
+        }
+        public void onDestroy(){h.removeCallbacks(update);super.onDestroy();}
+        public void onTimeout(int id,int type){try{new File(getFilesDir(),"mha-drive-cancel").createNewFile();}catch(Exception ignored){}stopSelf();}
+    }
+}
+'''
+edit13("mha-native/MhaActivity.java",service15)
+edit13("mha-native/repackage.py",lambda s:s.replace('tree.write(work/', '''ET.SubElement(app,"service",{a("name"):"com.hacktex.ytmrs.port.MhaActivity$DriveService",a("exported"):"false",a("foregroundServiceType"):"dataSync"})
+tree.write(work/'''))
+edit13("src/proxy.rs",lambda s:s.replace('pub async fn mha_online()->bool{','pub async fn mha_online()->bool{if local_only(){return false}')+'''
+pub static LOCAL_ONLY:std::sync::LazyLock<std::sync::atomic::AtomicBool>=std::sync::LazyLock::new(||std::sync::atomic::AtomicBool::new(crate::data_dir().join("mha-offline").exists()));
+pub fn local_only()->bool{LOCAL_ONLY.load(std::sync::atomic::Ordering::Acquire)}
+''')
+edit13("src/ui/mod.rs",lambda s:s.replace('fn mha_local_search_scope(&self)->bool{','fn mha_local_search_scope(&self)->bool{crate::proxy::local_only()||'))
+edit13("src/ui/palette.rs",lambda s:'\n'.join(l for l in s.split('\n') if 'Command::Go(Page::Transfer)' not in l))
+def pages15(s):
+    s=s.replace('super::transfer::settings_section(app, ui);','super::mha_native::drive_settings(ui);')
+    s=s.replace('    super::mha_native::mha_layout_settings(ui);','    settings_section(ui,"Interfaz y automóvil",None,None,|ui|super::mha_native::mha_layout_settings(ui));')
+    s=s.replace('            settings_language(app, ui);','''            settings_section(ui,"Conectividad",None,None,|ui|{
+                let mut on=crate::proxy::local_only();
+                setting_row(ui,"Modo sin conexión",Some("Usar tu biblioteca local"),|ui|{toggle(ui,&mut on,"Modo sin conexión");});
+                if on!=crate::proxy::local_only(){
+                    let p=crate::data_dir().join("mha-offline");
+                    if on{let _=std::fs::write(p,b"1");}else{let _=std::fs::remove_file(p);}
+                    crate::proxy::LOCAL_ONLY.store(on,std::sync::atomic::Ordering::Release);
+                    app.offline=on;
+                }
+            });
+            settings_language(app, ui);''')
+    s=s.replace('fn explore(app: &mut App, ui: &mut Ui, now: f64) {','fn explore(app: &mut App, ui: &mut Ui, now: f64) {if crate::proxy::local_only(){mha_home(app,ui,now);return}')
+    a=s.index('    let mut lists=',s.index('fn mha_local_search('));b=s.index('    ui.heading(format!("Canciones',a);c=s.index('\n}',b)
+    s=s[:a]+s[b:c]+'\n'+s[a:b]+s[c:]
+    s=s.replace('    let v=std::sync::Arc::new(crate::downloads::mha_indexed());\n    ctx.data_mut(|d|d.insert_temp(id,(stamp,v.clone())));v','''    static BUSY:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+    if !BUSY.swap(true,std::sync::atomic::Ordering::AcqRel){
+        let c=ctx.clone();
+        std::thread::spawn(move||{
+            let v=std::sync::Arc::new(crate::downloads::mha_indexed());
+            c.data_mut(|d|d.insert_temp(id,(stamp,v)));
+            BUSY.store(false,std::sync::atomic::Ordering::Release);c.request_repaint();
+        });
+    }
+    ctx.data(|d|d.get_temp::<((u64,usize),Tracks)>(id)).map(|(_,v)|v).unwrap_or_default()''')
+    s=s.replace('let id=egui::Id::new("mha-home-feed-v2");','let id=egui::Id::new(("mha-home-feed-v2",app.page==Page::Explore));').replace('let seed_id=egui::Id::new("mha-home-seed");','let seed_id=egui::Id::new(("mha-home-seed",app.page==Page::Explore));')
+    s=s.replace('page_title(ui,"Inicio");','page_title(ui,if app.page==Page::Explore{"Explorar sin conexión"}else{"Inicio"});')
+    s=s.replace('if tracks.is_empty(){ui.label("Descarga música desde Explorar','if tracks.is_empty()&&crate::downloads::looks()>0{ui.spinner();return}\n    if tracks.is_empty(){ui.label("Descarga música desde Explorar')
+    s=s.replace('let tracks:Vec<_>=all.iter().filter','let tracks:Vec<_>=all.iter().filter')
+    return s
+edit13("src/ui/pages.rs",pages15)
+def native15(s):
+    a=s.index('    ui.separator();ui.strong("Subir colecciones');b=s.index('    for (key,label)',a)
+    block=s[a:b].replace('ui.separator();ui.strong("Subir colecciones a Google Drive");','')
+    s=s[:a]+s[b:]+'''\npub(super) fn drive_settings(ui:&mut egui::Ui){
+    super::pages::settings_section(ui,"Google Drive",None,None,|ui|{
+'''+block+'''    });
+}
+'''
+    return s.replace('if ctx.data(|d|d.get_temp::<Instant>(bid)).is_none_or','if ctx.data_mut(|d|d.get_temp_mut_or_insert_with::<Instant>(bid,||bn).elapsed())>Duration::from_secs(120) && ctx.data(|d|d.get_temp::<Instant>(bid)).is_none_or')
+edit13("src/ui/mha_native.rs",native15)
+edit13("src/ui/nowplaying.rs",lambda s:s.replace('if !car_video && app.look().background.video_backdrop','if !cfg!(target_os="android") && !car_video && app.look().background.video_backdrop').replace('if !car_video && app.ambient_light','if !cfg!(target_os="android") && !car_video && app.ambient_light'))
+edit13("src/backend.rs",lambda s:s.replace('pub fn request(&self, req: Req) {','''pub fn request(&self, req: Req) {
+        if crate::proxy::local_only() && matches!(&req,Req::Explore(_)|Req::Search(_)|Req::SearchIn{..}|Req::SearchMore{..}|Req::Suggest{..}|Req::Radio{..}|Req::Reachable|Req::Canvas(_)|Req::ArtistPicture{..}|Req::Account|Req::Channels|Req::ServerQueue|Req::SongRating{..}|Req::Comments{..}|Req::LyricsExtras{..}){return}''').replace('let found = async { innertube::video_stream','if crate::proxy::local_only(){return Ok(Some(Resp::VideoStream{video_id,max_height,stream:None}));}let found = async { innertube::video_stream').replace('Resp::MusicVideo { video: self.music_video','if crate::proxy::local_only(){return Ok(Some(Resp::MusicVideo{video:None,song:song.id}));}Resp::MusicVideo { video: self.music_video'))
+edit13("src/proxy.rs",lambda s:s.replace('    match (s, s.resolve()) {','''    let b=b.proxy(reqwest::Proxy::custom(|_|if local_only(){Some("http://127.0.0.1:1")}else{None}));
+    match (s, s.resolve()) {''',1))
+edit13("src/ui/pages.rs",lambda s:s.replace('Page::Transfer => super::transfer::page(app, ui, now),','Page::Transfer => mha_home(app,ui,now),').replace('let mut cards=crate::mha_library::list_summaries();','let mut cards=crate::mha_library::list_summaries();cards.reverse();'))
+edit13("src/ui/mha_native.rs",lambda s:s.replace('if ctx.data_mut(|d|d.get_temp_mut_or_insert_with::<Instant>(bid,||bn).elapsed())>Duration::from_secs(120) && ctx.data(|d|d.get_temp::<Instant>(bid)).is_none_or','if ctx.data(|d|d.get_temp::<Instant>(bid)).is_none(){ctx.data_mut(|d|d.insert_temp(bid,bn));}\n    if ctx.data(|d|d.get_temp::<Instant>(bid)).is_some_and'))
