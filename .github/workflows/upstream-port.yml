@@ -26,6 +26,7 @@ jobs:
           python3 port/prepare_upstream.py upstream
           python3 port/drive14.py upstream
           python3 port/v6.py upstream
+          python3 port/video61.py upstream
           git -C upstream diff > "$RUNNER_TEMP/android-port.patch"
       - name: Configure Android Rust toolchain
         run: |
@@ -88,7 +89,10 @@ jobs:
         run: |
           set -o pipefail
           cargo apk build 2>&1 | tee "$RUNNER_TEMP/upstream-apk-build.log"
-      - name: Package native Android media service and folder selector
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Package native Android media service and Media3 player
         run: |
           set -euo pipefail
           python3 upstream/mha-native/repackage.py upstream
@@ -109,7 +113,7 @@ jobs:
           fi
           TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           mkdir -p dist
-          OUT="$GITHUB_WORKSPACE/dist/Music-Mha-0.6.0.apk"
+          OUT="$GITHUB_WORKSPACE/dist/Music-Mha-0.6.1.apk"
           if "$TOOLS/apksigner" verify --verbose "$APK"; then
             cp "$APK" "$OUT"
           else
