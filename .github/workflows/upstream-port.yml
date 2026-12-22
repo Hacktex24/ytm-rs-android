@@ -25,6 +25,7 @@ jobs:
           git -C upstream submodule update --init --recursive
           python3 port/prepare_upstream.py upstream
           python3 port/drive14.py upstream
+          python3 port/v6.py upstream
           git -C upstream diff > "$RUNNER_TEMP/android-port.patch"
       - name: Configure Android Rust toolchain
         run: |
@@ -108,7 +109,7 @@ jobs:
           fi
           TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           mkdir -p dist
-          OUT="$GITHUB_WORKSPACE/dist/Music-Mha-0.5.14.apk"
+          OUT="$GITHUB_WORKSPACE/dist/Music-Mha-0.6.0.apk"
           if "$TOOLS/apksigner" verify --verbose "$APK"; then
             cp "$APK" "$OUT"
           else
