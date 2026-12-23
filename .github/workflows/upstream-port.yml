@@ -1,7 +1,7 @@
-name: Full upstream Android port - compile check
+name: Music MHA 0.7.0 - APK de prueba
 on:
   push:
-    branches: [port-upstream]
+    branches: [mha-0.7.0-test]
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,6 +27,10 @@ jobs:
           python3 port/drive14.py upstream
           python3 port/v6.py upstream
           python3 port/video61.py upstream
+          git -C upstream apply --check "$GITHUB_WORKSPACE/port/v7.patch"
+          git -C upstream apply "$GITHUB_WORKSPACE/port/v7.patch"
+          echo "MHA_BUILD_ID=$GITHUB_SHA" >> "$GITHUB_ENV"
+          echo "MHA_BUILD_DATE=$(date -u +%FT%TZ)" >> "$GITHUB_ENV"
           git -C upstream diff > "$RUNNER_TEMP/android-port.patch"
       - name: Configure Android Rust toolchain
         run: |
@@ -113,7 +117,7 @@ jobs:
           fi
           TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           mkdir -p dist
-          OUT="$GITHUB_WORKSPACE/dist/Music-Mha-0.6.1.apk"
+          OUT="$GITHUB_WORKSPACE/dist/Music-MHA-0.7.0-TEST.apk"
           if "$TOOLS/apksigner" verify --verbose "$APK"; then
             cp "$APK" "$OUT"
           else
@@ -134,7 +138,7 @@ jobs:
       - name: Publish experimental APK
         uses: actions/upload-artifact@v4
         with:
-          name: YTM-RS-Full-Port-ARM64-DEBUG
+          name: Music-MHA-0.7.0-ARM64-TEST
           path: |
             dist/*.apk
             dist/SHA256SUMS.txt
@@ -142,7 +146,7 @@ jobs:
       - name: Publish corresponding source
         uses: actions/upload-artifact@v4
         with:
-          name: YTM-RS-Full-Port-GPL-Source
+          name: Music-MHA-0.7.0-GPL-Source
           path: dist/ytm-rs-android-corresponding-source.tar.gz
           if-no-files-found: error
       - name: Upload compile diagnostics

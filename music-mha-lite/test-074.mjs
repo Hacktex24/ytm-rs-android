@@ -1,0 +1,15 @@
+import assert from "node:assert/strict";
+import {localDay,shuffleTail,inventorySignature} from "./public/coordination.mjs";
+assert.equal(localDay(new Date(2026,11,19,23,59)),"2026-12-19");
+const q=[0,1,2,3,4],mixed=shuffleTail(q,1,()=>0);
+assert.deepEqual(mixed.slice(0,2),[0,1]);assert.deepEqual([...mixed].sort(),q);
+assert.notDeepEqual(mixed,q);
+const hash=async x=>x;
+assert.equal(await inventorySignature([{id:"a",path:"1"},{id:"b",path:"2"}],[],hash),await inventorySignature([{id:"b",path:"2"},{id:"a",path:"1"}],[],hash));
+assert.notEqual(await inventorySignature([{id:"a",path:"1",modifiedTime:"1"}],[],hash),await inventorySignature([{id:"a",path:"1",modifiedTime:"2"}],[],hash));
+console.log("0.7.4: daily cache, stable shuffle and inventory tests passed");
+const {addedCollections}=await import("./public/coordination.mjs");
+const old=[["A","Old/a.mp3","1",20]],root="Album · 123456789a",files=[{id:"A",path:"Old/a.mp3",modifiedTime:"1",size:20},{id:"B",path:root+"/coleccion.json"},{id:"C",path:root+"/b.m4a"}];
+assert.equal(addedCollections(old,files,[{path:root}]).files.length,2);
+assert.equal(addedCollections(old,files.slice(1),[]),null);
+assert.equal(addedCollections(old,[{...files[0],size:21},...files.slice(1)],[]),null);

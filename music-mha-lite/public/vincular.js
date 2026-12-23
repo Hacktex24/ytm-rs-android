@@ -1,0 +1,1 @@
+document.getElementById("pinForm").addEventListener("submit",e=>{e.preventDefault();let pin=document.getElementById("pin").value.trim();if(!/^\d{6}$/.test(pin))return;location.assign("https://playdrive-sync.vercel.app/api/playdrive/pair/authorize?pin="+encodeURIComponent(pin))});

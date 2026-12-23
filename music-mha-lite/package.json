@@ -1,0 +1,12 @@
+{
+  "name": "music-mha-lite",
+  "version": "0.7.7",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "sql.js": "1.13.0"
+  },
+  "scripts": {
+    "build": "node patch-root.mjs && node build.mjs && node --check public/app.js && node --check public/library.mjs && node --check public/drive.mjs && node --check public/coordination.mjs && node --check public/artwork.mjs && node --check public/original-lyrics.mjs && node --check public/downloads.mjs && node --check public/sw.js && node --check public/vincular.js && node --check api/account.js && node --check api/catalog.js && node --check api/drive.js && node --check lib/session.mjs && node patch-tests.mjs && node tests.mjs && node test-074.mjs && node --check public/karaoke.mjs && node --check public/karaoke-controller.mjs && node --check public/karaoke-worklet.mjs && node --check public/search-index.mjs && node test-karaoke.mjs && node test-search-v7.mjs"
+  }
+}

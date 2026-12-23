@@ -1,0 +1,15 @@
+import assert from "node:assert/strict";
+import{VERSION,cleanSource,indexFiles}from"./public/library.mjs";
+import{scanAccount,folderPlaylists,validateMaster,listFiles,SCHEMA}from"./public/drive.mjs";
+import{seal,unseal}from"./lib/session.mjs";
+assert.equal(VERSION,"0.7.1");
+let root="rootFolder123",source={id:"oauth-"+root,rootId:root,account:true,kind:"drive",name:"musicmhalite",mode:"mha",active:true};assert.equal(cleanSource(source).rootId,root);
+let pages=0;let rows=await listFiles("'root' in parents",undefined,async url=>({json:async()=>++pages===1?{files:[{id:"a"}],nextPageToken:"p"}:{files:[{id:"b"}]}}));assert.equal(rows.length,2);
+await assert.rejects(()=>listFiles("x",undefined,async()=>({json:async()=>({files:[],incompleteSearch:true})})));
+const dir="playlist001",audio="audioFile01",cover="coverFile01",lyric="lyricsFile01";
+let mock=async q=>q.includes(root)?[{id:dir,name:"Mi lista",mimeType:"application/vnd.google-apps.folder",parents:[root]}]:[{id:audio,name:"Canción.m4a",mimeType:"audio/mp4",parents:[dir]},{id:cover,name:"Canción.portada.jpg",mimeType:"image/jpeg",parents:[dir]},{id:lyric,name:"Canción.letra.lrc",mimeType:"text/plain",parents:[dir]}];
+let r=await scanAccount({id:root},()=>{},undefined,mock);let c=folderPlaylists(await indexFiles(source,r.files,"mha",async()=>{throw Error("Unexpected download")},async()=>{}),r.folders,r.files,source.id);
+assert.equal(c.tracks[0].cover.id,cover);assert.equal(c.tracks[0].lyrics.id,lyric);assert.equal(c.lists[0].name,"Mi lista");assert.equal(validateMaster({schema:SCHEMA,rootId:root,catalog:c},root,source.id).tracks.length,1);
+let req={headers:{cookie:"__Host-mha_refresh=mock-credential"}},p={location:"https://www.googleapis.com/upload/drive/v3/files?upload_id=example",size:123,exp:Date.now()+10000},ticket=seal(req,p);assert.deepEqual(unseal(req,ticket),p);assert.throws(()=>unseal({headers:{cookie:"__Host-mha_refresh=other"}},ticket));
+let called;globalThis.fetch=async(url,opts)=>{called={url,opts};return new Response(JSON.stringify({files:[]}),{status:200})};await listFiles("'root' in parents");assert.ok(called.url.startsWith("/api/catalog?"));assert.equal(called.opts.credentials,"same-origin");assert.equal(called.opts.headers.Authorization,undefined);
+console.log("0.7.1 same-origin Drive, pagination, sidecars, encrypted upload session: OK");

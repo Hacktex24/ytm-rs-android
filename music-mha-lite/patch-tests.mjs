@@ -1,0 +1,1 @@
+import fs from "node:fs";const f="tests.mjs";fs.writeFileSync(f,fs.readFileSync(f,"utf8").replaceAll("0.7.3","0.7.7").replaceAll("0.7.4","0.7.7").replaceAll("0.7.5","0.7.7"));

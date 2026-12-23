@@ -1,0 +1,1 @@
+Music Mha Lite 0.7.1. Same-origin Drive API proxy, OAuth credentials remain in HttpOnly cookies, resumable master JSON upload, readable server errors. Existing PIN pairing preserved.

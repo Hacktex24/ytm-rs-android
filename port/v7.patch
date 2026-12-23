@@ -1,0 +1,887 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 640d402..b39239c 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,6 +1,6 @@
+ [package]
+ name = "ytm-rs"
+-version = "0.6.1"
++version = "0.7.0"
+ edition = "2024"
+ autobins = false
+ license = "GPL-3.0-only"
+diff --git a/mha-native/MhaActivity.java b/mha-native/MhaActivity.java
+index b66c210..a881a16 100644
+--- a/mha-native/MhaActivity.java
++++ b/mha-native/MhaActivity.java
+@@ -251,7 +251,7 @@ public class MhaActivity extends NativeActivity {
+             android.net.Network n=cm==null?null:cm.getActiveNetwork();
+             android.net.NetworkCapabilities c=n==null?null:cm.getNetworkCapabilities(n);
+             String transport=n==null?"offline":c==null?"unknown":c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)?"vpn":c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)?"wifi":c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)?"cellular":c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)?"ethernet":"unknown";
+-            String key=(n==null?"none":Long.toString(n.getNetworkHandle()))+"|"+transport;
++            String key=(n==null?"none":Long.toString(n.getNetworkHandle()))+"|"+transport+"|"+(c!=null&&c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)?"validated":"pending");
+             if(!key.equals(lastNetwork)||!new File(owner.getFilesDir(),"mha-network-state.txt").exists()){MhaMediaService.atomic(new File(owner.getFilesDir(),"mha-network-state.txt"),key);lastNetwork=key;}
+         }catch(Exception ignored){}
+     }
+@@ -379,7 +379,7 @@ public class MhaActivity extends NativeActivity {
+             if(job.has("path")){
+                 File src=new File(job.getString("path")).getCanonicalFile();
+                 String name=src.getName().toLowerCase(java.util.Locale.ROOT);
+-                if(!src.isFile()||!(name.endsWith(".m4a")||name.endsWith(".opus")||name.endsWith(".mp3")||name.endsWith(".aac")||name.endsWith(".flac")||name.endsWith(".ogg")))throw new IOException("Audio no disponible");
++                if(!src.isFile()||!((src.getParentFile().equals(getFilesDir().getCanonicalFile())&&(name.equals("mha-export-list.json")||name.equals("mha-export-list.csv")))||name.endsWith(".m4a")||name.endsWith(".opus")||name.endsWith(".mp3")||name.endsWith(".aac")||name.endsWith(".flac")||name.endsWith(".ogg")))throw new IOException("Audio no disponible");
+                 Uri uri=ShareAudio.register(this,src);
+                 send.setType(ShareAudio.mime(src));send.putExtra(Intent.EXTRA_STREAM,uri);
+                 send.setClipData(ClipData.newRawUri(src.getName(),uri));send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+@@ -394,7 +394,7 @@ public class MhaActivity extends NativeActivity {
+             return new Uri.Builder().scheme("content").authority(c.getPackageName()+".shareaudio").appendPath(key).appendPath(f.getName()).build();
+         }
+         static String mime(File f){String n=f.getName().toLowerCase(java.util.Locale.ROOT);
+-            if(n.endsWith(".mp3"))return "audio/mpeg";if(n.endsWith(".m4a"))return "audio/mp4";if(n.endsWith(".aac"))return "audio/aac";if(n.endsWith(".flac"))return "audio/flac";return "audio/ogg";}
++            if(n.endsWith(".json"))return "application/json";if(n.endsWith(".csv"))return "text/csv";if(n.endsWith(".mp3"))return "audio/mpeg";if(n.endsWith(".m4a"))return "audio/mp4";if(n.endsWith(".aac"))return "audio/aac";if(n.endsWith(".flac"))return "audio/flac";return "audio/ogg";}
+         private File get(Uri uri){java.util.List<String> p=uri.getPathSegments();File f=p.size()==2?files.get(p.get(0)):null;if(f==null||!f.isFile())throw new IllegalArgumentException("Audio no disponible");return f;}
+         @Override public boolean onCreate(){return true;}
+         @Override public String getType(Uri uri){return mime(get(uri));}
+diff --git a/mha-native/MhaVideo61.java b/mha-native/MhaVideo61.java
+index 757344a..43db829 100644
+--- a/mha-native/MhaVideo61.java
++++ b/mha-native/MhaVideo61.java
+@@ -23,7 +23,11 @@ final class MhaVideo61 {
+     ExoPlayer player;
+     String token="",source="";
+     long started,lastSeek,lastPacket,lastAudio;
+-    boolean rendered,previousPlaying,local;
++    boolean rendered,previousPlaying,local,fault;
++    String recoveryKey="";
++    int retries;
++    long lastProgress,lastPosition;
++    volatile long lastFrameClock;
+     int lastW,lastH;
+     MhaVideo61(Activity a){activity=a;}
+     File file(String name){return new File(activity.getFilesDir(),name);}
+@@ -34,7 +38,7 @@ final class MhaVideo61 {
+             if(texture.getParent() instanceof ViewGroup)((ViewGroup)texture.getParent()).removeView(texture);
+             texture=null;
+         }
+-        token="";source="";rendered=false;lastPacket=0;lastAudio=0;lastSeek=0;lastW=0;lastH=0;
++        token="";source="";rendered=false;lastPacket=0;lastAudio=0;lastSeek=0;lastW=0;lastH=0;fault=false;lastProgress=0;lastPosition=-1;lastFrameClock=0;
+     }
+     void failed(){
+         try{MhaMediaService.atomic(file("surface-failed"),token);}catch(Exception ignored){}
+@@ -67,26 +71,43 @@ final class MhaVideo61 {
+         player=p;
+         p.setTrackSelectionParameters(p.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO,true).build());
+         p.setVideoTextureView(texture);
++        p.setVideoFrameMetadataListener((presentationTimeUs,releaseTimeNs,format,mediaFormat)->{if(player==p)lastFrameClock=SystemClock.elapsedRealtime();});
+         p.addListener(new Player.Listener(){
+-            @Override public void onRenderedFirstFrame(){if(player==p&&texture!=null){rendered=true;texture.setAlpha(1f);MhaMediaService.diag(activity,"video61_first_frame");}}
+-            @Override public void onPlayerError(PlaybackException error){if(player==p)failed();}
++            @Override public void onRenderedFirstFrame(){if(player==p&&texture!=null){rendered=true;lastFrameClock=SystemClock.elapsedRealtime();texture.setAlpha(1f);MhaMediaService.diag(activity,"video61_first_frame");}}
++            @Override public void onPlayerError(PlaybackException error){if(player==p)fault=true;}
+         });
+         DefaultHttpDataSource.Factory http=new DefaultHttpDataSource.Factory().setConnectTimeoutMs(10000).setReadTimeoutMs(15000);
+         DefaultDataSource.Factory data=new DefaultDataSource.Factory(activity,http);
+         p.setMediaSource(new ProgressiveMediaSource.Factory(data).createMediaSource(MediaItem.fromUri(uri)),pos);
+-        p.prepare();started=SystemClock.elapsedRealtime();lastSeek=started;lastPacket=0;
++        p.prepare();started=SystemClock.elapsedRealtime();lastProgress=started;lastPosition=pos;lastSeek=started;lastPacket=0;
+     }
+     void tick(boolean visible){
+         File f=file("surface.json");
+         long age=System.currentTimeMillis()-f.lastModified();
+-        if(!visible||!f.isFile()||age>1600||age< -1000){if(player!=null)close();return;}
++        if(!visible||!f.isFile()||age>6000||age< -1000){if(player!=null)close();return;}
+         try{
+             JSONObject j=MhaMediaService.read(f);if(j==null)return;
+             String next=j.getString("token"),url=j.getString("file");
+             if(!url.startsWith("mha-local-video:")&&file("mha-offline").exists()){close();return;}
+             boolean playing=j.optBoolean("play");long stamp=f.lastModified(),clock=SystemClock.elapsedRealtime();
+             long audio=j.optLong("ms"),ms=audio+(playing?Math.max(0,Math.min(age,1500)):0);
++            String key=next+"|"+url;
++            if(!key.equals(recoveryKey)){recoveryKey=key;retries=0;}
+             if(player==null||!token.equals(next)||!source.equals(url)){open(j,next,url,ms);}
++            if(player!=null){
++                long position=player.getCurrentPosition();
++                if(!playing || Math.abs(position-lastPosition)>150){
++                    lastProgress=clock;lastPosition=position;if(!playing)lastFrameClock=clock;
++                }
++                boolean startupTimeout=!rendered&&clock-started>(local?12000:45000);
++                boolean stalled=rendered&&playing&&player.getPlaybackState()!=Player.STATE_ENDED&&(clock-lastProgress>(local?8000:25000)||(lastFrameClock>0&&clock-lastFrameClock>(local?8000:25000)));
++                if(fault||startupTimeout||stalled){
++                    if(retries>=2){failed();return;}
++                    retries++;
++                    MhaMediaService.diag(activity,"video61_retry_"+retries);
++                    open(j,next,url,ms);
++                }
++            }
+             if(player==null)return;
+             int w=Math.max(1,j.getInt("w")),h=Math.max(1,j.getInt("h"));
+             if(w!=lastW||h!=lastH){ViewGroup.LayoutParams lp=texture.getLayoutParams();lp.width=w;lp.height=h;texture.setLayoutParams(lp);lastW=w;lastH=h;}
+@@ -96,12 +117,11 @@ final class MhaVideo61 {
+                 float sx=(float)w/size.width,sy=(float)h/size.height,scale=j.optBoolean("fill")?Math.max(sx,sy):Math.min(sx,sy);
+                 Matrix mx=new Matrix();mx.setScale(scale/sx,scale/sy,w/2f,h/2f);texture.setTransform(mx);
+             }
+-            if(!rendered&&clock-started>(local?12000:45000)){failed();return;}
+             if(player.getPlaybackState()==Player.STATE_READY){
+                 boolean seek=lastPacket!=0&&stamp!=lastPacket&&Math.abs(audio-lastAudio-(previousPlaying?stamp-lastPacket:0))>1800;
+                 long drift=ms-player.getCurrentPosition();
+                 if(seek||(Math.abs(drift)>1800&&clock-lastSeek>6000)){
+-                    player.seekTo(Math.max(0,ms));lastSeek=clock;
++                    player.seekTo(Math.max(0,ms));lastSeek=clock;lastProgress=clock;lastPosition=ms;
+                 }else if(playing){
+                     float speed=Math.abs(drift)<300?1f:drift>0?1.03f:0.97f;
+                     if(Math.abs(player.getPlaybackParameters().speed-speed)>0.005f)player.setPlaybackSpeed(speed);
+diff --git a/mha-native/repackage.py b/mha-native/repackage.py
+index 4129551..230fc1e 100644
+--- a/mha-native/repackage.py
++++ b/mha-native/repackage.py
+@@ -40,8 +40,8 @@ if queries is None:
+ for pkg in ("com.hacktex.mhacar","com.hacktex.mhacar.debug"):
+     ET.SubElement(queries,"package",{a("name"):pkg})
+ ET.SubElement(app,"service",{a("name"):"com.hacktex.ytmrs.port.MhaActivity$DriveService",a("exported"):"false",a("foregroundServiceType"):"dataSync"})
+-m.set(a("versionName"),"0.6.1")
+-m.set(a("versionCode"),str(max(601,int(m.get(a("versionCode"),"0"))+2)))
++m.set(a("versionName"),"0.7.0")
++m.set(a("versionCode"),str(max(700,int(m.get(a("versionCode"),"0"))+2)))
+ app.set(a("hardwareAccelerated"),"true")
+ app.set(a("extractNativeLibs"),"true")
+ project=work/"gradle";main=project/"src"/"main"
+@@ -62,11 +62,11 @@ with zipfile.ZipFile(apk) as z:
+ android {
+  namespace 'com.hacktex.ytmrs.port'
+  compileSdk 35
+- defaultConfig { applicationId 'com.hacktex.ytmrs.port'; minSdk 26; targetSdk 35; versionCode %s; versionName '0.6.1' }
++ defaultConfig { applicationId 'com.hacktex.ytmrs.port'; minSdk 26; targetSdk 35; versionCode %s; versionName '0.7.0' }
+  packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += ['**/*.so'] } }
+  compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+ }
+-dependencies { implementation 'androidx.media3:media3-exoplayer:1.5.1' }
++dependencies { implementation 'androidx.media3:media3-exoplayer:1.6.1' }
+ """ % m.get(a("versionCode")))
+ subprocess.run(["gradle","--no-daemon","assembleDebug"],cwd=project,check=True)
+ built=list((project/"build"/"outputs"/"apk"/"debug").glob("*.apk"))
+diff --git a/src/audio/mha_karaoke.rs b/src/audio/mha_karaoke.rs
+new file mode 100644
+index 0000000..1199760
+--- /dev/null
++++ b/src/audio/mha_karaoke.rs
+@@ -0,0 +1,66 @@
++//! Real-time, band-limited centre attenuation. No models, files or allocations.
++use std::sync::atomic::{AtomicBool, Ordering};
++static ENABLED: AtomicBool = AtomicBool::new(false);
++pub fn enabled() -> bool { ENABLED.load(Ordering::Relaxed) }
++pub fn set(on: bool) { ENABLED.store(on, Ordering::Relaxed); }
++
++pub struct Karaoke {
++    low: f32, high: f32, mid_power: f32, side_power: f32, amount: f32,
++    a_low: f32, a_high: f32, a_power: f32, a_ramp: f32,
++}
++impl Karaoke {
++    pub fn new(rate: u32) -> Self {
++        let a = |hz: f32| 1.0 - (-2.0 * std::f32::consts::PI * hz / rate.max(1) as f32).exp();
++        Self { low: 0.0, high: 0.0, mid_power: 0.0, side_power: 0.0, amount: 0.0,
++            a_low: a(180.0), a_high: a(7000.0), a_power: a(4.0), a_ramp: a(10.0) }
++    }
++    pub fn process(&mut self, frame: &mut [f32], on: bool) {
++        if frame.len() != 2 { return; }
++        if !on && self.amount < 0.0001 {
++            self.low = 0.0; self.high = 0.0; self.mid_power = 0.0;
++            self.side_power = 0.0; self.amount = 0.0; return;
++        }
++        let mid = (frame[0] + frame[1]) * 0.5;
++        let side = (frame[0] - frame[1]) * 0.5;
++        self.low += self.a_low * (mid - self.low);
++        self.high += self.a_high * (mid - self.high);
++        self.mid_power += self.a_power * (mid * mid - self.mid_power);
++        self.side_power += self.a_power * (side * side - self.side_power);
++        let spatial = self.side_power / (self.mid_power + self.side_power + 1e-12);
++        let target = if on { ((spatial - 0.0008) / 0.0092).clamp(0.0, 1.0) * 0.90 } else { 0.0 };
++        self.amount += self.a_ramp * (target - self.amount);
++        let remove = self.amount * (self.high - self.low);
++        frame[0] -= remove; frame[1] -= remove;
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn inactive_is_bit_exact_and_mono_remains_unchanged() {
++        let mut dsp = Karaoke::new(48_000);
++        for i in 0..48_000 {
++            let x = (i as f32 * 0.13).sin();
++            let mut frame = [x, x];
++            dsp.process(&mut frame, true);
++            assert_eq!(frame, [x, x]);
++        }
++        let mut frame = [0.25, -0.5];
++        dsp.process(&mut frame, false);
++        assert_eq!(frame, [0.25, -0.5]);
++    }
++    #[test]
++    fn center_is_attenuated_and_side_preserved() {
++        let mut dsp = Karaoke::new(48_000);
++        let (mut before, mut after) = (0.0, 0.0);
++        for i in 0..48_000 {
++            let mid = (i as f32 * 0.13).sin() * 0.5;
++            let side = (i as f32 * 0.07).sin() * 0.3;
++            let mut frame = [mid + side, mid - side];
++            dsp.process(&mut frame, true);
++            assert!(((frame[0]-frame[1])*0.5-side).abs() < 1e-6);
++            if i >= 24_000 { before += mid*mid; after += ((frame[0]+frame[1])*0.5).powi(2); }
++        }
++        assert!(after < before * 0.15);
++    }
++}
+diff --git a/src/audio.rs b/src/audio.rs
+index cd42a7d..0700734 100644
+--- a/src/audio.rs
++++ b/src/audio.rs
+@@ -17,6 +17,8 @@ use crate::stream::{self, Shared};
+ 
+ pub use crate::stream::TrackDecoder;
+ 
++#[cfg(any(target_os = "android", test))]
++pub mod mha_karaoke;
+ pub mod eq;
+ pub mod limiter;
+ pub mod spectrum;
+@@ -1639,6 +1641,8 @@ struct Bridge {
+     /// Here, after the mixer, so one equalizer covers both songs in a crossfade and a
+     /// new song or a seek doesn't restart it.
+     eq: eq::Eq,
++    #[cfg(target_os = "android")]
++    karaoke: mha_karaoke::Karaoke,
+     /// None on a mono device.
+     stereo: Option<stereo::Stereo>,
+     /// Last, after the volume, so it only acts on what would really clip.
+@@ -1652,7 +1656,7 @@ impl Bridge {
+         let eq = eq::Eq::new(status.eq.clone(), rate, channels);
+         let stereo = stereo.then(|| stereo::Stereo::new(status.stereo.clone(), rate));
+         let limiter = limiter::Limiter::new(status.limit.clone(), rate, channels);
+-        Self { inner: Some(source), slot, frame: vec![0.0; channels.max(1) as usize], at: 0, eq, stereo, limiter }
++        Self { inner: Some(source), slot, frame: vec![0.0; channels.max(1) as usize], at: 0, eq, #[cfg(target_os = "android")] karaoke: mha_karaoke::Karaoke::new(rate), stereo, limiter }
+     }
+ }
+ 
+@@ -1665,6 +1669,8 @@ impl Iterator for Bridge {
+             for (c, s) in self.frame.iter_mut().enumerate() {
+                 *s = self.eq.process(self.inner.as_mut().and_then(Iterator::next).unwrap_or(0.0), c);
+             }
++            #[cfg(target_os = "android")]
++            self.karaoke.process(&mut self.frame, mha_karaoke::enabled());
+             if let Some(st) = &mut self.stereo {
+                 st.process(&mut self.frame);
+                 if st.boosts() {
+@@ -3182,7 +3188,7 @@ mod tests {
+         mixer.add(rodio::buffer::SamplesBuffer::new(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap(), samples.clone()));
+         let slot = Arc::new(std::sync::Mutex::new(None));
+         let (eq, stereo, limiter) = (eq::Eq::new(status.eq.clone(), 48_000, 2), Some(stereo::Stereo::new(status.stereo.clone(), 48_000)), limiter::Limiter::new(status.limit.clone(), 48_000, 2));
+-        let bridge = Bridge { inner: Some(source), slot: slot.clone(), frame: vec![0.0; 2], at: 0, eq, stereo, limiter };
++        let bridge = Bridge { inner: Some(source), slot: slot.clone(), frame: vec![0.0; 2], at: 0, eq, #[cfg(target_os = "android")] karaoke: mha_karaoke::Karaoke::new(48_000), stereo, limiter };
+         let (mut eq, mut limiter) = (eq::Eq::new(status.eq.clone(), 48_000, 2), limiter::Limiter::new(status.limit.clone(), 48_000, 2));
+         let want = samples.iter().enumerate().map(|(n, s)| limiter.process(eq.process(*s, n % 2), n % 2));
+         assert!(bridge.take(samples.len()).map(f32::to_bits).eq(want.map(f32::to_bits)));
+diff --git a/src/backend.rs b/src/backend.rs
+index 4f91338..0b767c3 100644
+--- a/src/backend.rs
++++ b/src/backend.rs
+@@ -2617,6 +2617,14 @@ impl Backend {
+         if let Some(path) = reuse_download(&t.id, for_video.clone()).await {
+             return Ok((path, false));
+         }
++        #[cfg(target_os="android")]
++        {
++            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
++            while !ready13() {
++                anyhow::ensure!(std::time::Instant::now()<deadline,"Network not ready for download");
++                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
++            }
++        }
+         let opus = crate::downloads::format() == crate::downloads::FileFormat::Opus;
+         #[cfg(target_os="android")]
+         let route=crate::proxy::mha_route_generation();
+@@ -2629,7 +2637,9 @@ impl Backend {
+         // Saved as a tagged .m4a or .opus, which a feed's MP3 isn't.
+         anyhow::ensure!(!matches!(s.media, stream::Media::Feed(_)), "episodes of podcasts added by RSS can't be downloaded");
+         let shared = s.buffer(false);
+-        let ahead: Option<stream::Ahead> = (behind_player && !cfg!(target_os="android")).then(|| {
++        #[cfg(target_os="android")]
++        shared.configure_resume(&format!("{}:{source:?}",t.id));
++        let ahead: Option<stream::Ahead> = behind_player.then(|| {
+             let current = self.current.clone();
+             Arc::new(move || current.lock().unwrap().as_ref().map(|(_, s)| s.clone())) as stream::Ahead
+         });
+@@ -2646,12 +2656,15 @@ impl Backend {
+         let (mut t, duration_ms, loudness) = (t.clone(), shared.duration_ms, shared.loudness_db);
+         // Not every list gives a song's plays (album pages often don't): keep them with the download.
+         if t.plays.is_none() {
+-            match ytm::song_plays(&self.api, &t).await {
+-                Ok(plays) => t.plays = plays,
+-                Err(e) => log::debug!("download {}: no play count: {e:#}", t.id),
++            match tokio::time::timeout(std::time::Duration::from_secs(5),ytm::song_plays(&self.api, &t)).await {
++                Ok(Ok(plays)) => t.plays = plays,
++                Ok(Err(e)) => log::debug!("download {}: no play count: {e:#}", t.id),
++                Err(_) => log::debug!("download {}: play count lookup timed out", t.id),
+             }
+         }
+         let path = tokio::task::spawn_blocking(move || crate::downloads::save(&t, &audio, duration_ms, loudness, cover, for_video, folder.as_ref())).await??;
++        #[cfg(target_os="android")]
++        shared.clear_resume();
+         Ok((path, true))
+     }
+ 
+@@ -4293,8 +4306,15 @@ fn allowed13(n:&str)->bool{
+     match n{"cellular"|"wifi"=>crate::downloads::opt13(n),"offline"=>false,_=>true}
+ }
+ fn ready13()->bool{
+-    if !allowed13(&net13()){return false}
+     let base=crate::data_dir();
++    #[cfg(target_os="android")]
++    {
++        let Ok(state)=std::fs::read_to_string(base.join("mha-network-state.txt")) else{return false};
++        if state.split('|').nth(2)!=Some("validated") || state.split('|').nth(1)==Some("unknown"){return false}
++        // Snapshot route before any worker begins preparation.
++        let _=crate::proxy::mha_route_generation();
++    }
++    if !allowed13(&net13()){return false}
+     if base.join("mha-shared-folder.txt").exists(){
+         return std::fs::read_to_string(base.join("mha-storage-report")).is_ok_and(|v|v.starts_with("Escritura disponible"))
+     }
+diff --git a/src/catalog60.rs b/src/catalog60.rs
+index fc452ee..2ae03bb 100644
+--- a/src/catalog60.rs
++++ b/src/catalog60.rs
+@@ -4,12 +4,13 @@ use std::{sync::{Arc,Mutex},collections::HashMap};
+ use rusqlite::{Connection,params};
+ type Stamp=(u64,usize);
+ type Tracks=Arc<Vec<Track>>;
+-static DATA:Mutex<Option<(Stamp,Tracks,bool)>>=Mutex::new(None);
++type Positions=Arc<HashMap<String,usize>>;
++static DATA:Mutex<Option<(Stamp,Tracks,bool,Positions)>>=Mutex::new(None);
+ static BUILD:Mutex<()>=Mutex::new(());
+-fn open()->rusqlite::Result<Connection>{Connection::open(crate::data_dir().join("catalog60.sqlite"))}
++fn open()->rusqlite::Result<Connection>{{let db=Connection::open(crate::data_dir().join("catalog60.sqlite"))?;db.busy_timeout(std::time::Duration::from_secs(3))?;Ok(db)}}
+ fn update(items:&mut [Track])->anyhow::Result<()>{
+  let mut db=open()?;
+- db.execute_batch("PRAGMA journal_mode=WAL;CREATE TABLE IF NOT EXISTS song(id TEXT PRIMARY KEY,added INTEGER,body TEXT);CREATE INDEX IF NOT EXISTS by_date ON song(added DESC);CREATE VIRTUAL TABLE IF NOT EXISTS lookup USING fts5(body,tokenize='unicode61 remove_diacritics 2');")?;
++ db.execute_batch("PRAGMA journal_mode=WAL;CREATE TABLE IF NOT EXISTS song(id TEXT PRIMARY KEY,added INTEGER,body TEXT);CREATE INDEX IF NOT EXISTS by_date ON song(added DESC);CREATE VIRTUAL TABLE IF NOT EXISTS lookup USING fts5(body,tokenize='unicode61 remove_diacritics 2');CREATE VIRTUAL TABLE IF NOT EXISTS lookup_words USING fts5vocab(lookup,'row');")?;
+  let tx=db.transaction()?;
+  let mut dates=HashMap::new();
+  {
+@@ -35,19 +36,52 @@ fn update(items:&mut [Track])->anyhow::Result<()>{
+ pub fn load()->Tracks{
+  let _lock=BUILD.lock().unwrap();
+  let stamp=(crate::downloads::looks(),crate::downloads::saves());
+- if let Some((s,v,_))=&*DATA.lock().unwrap(){if *s==stamp{return v.clone()}}
++ if let Some((s,v,_,_))=&*DATA.lock().unwrap(){if *s==stamp{return v.clone()}}
+  let mut items=crate::downloads::mha_indexed();
+  let ok=update(&mut items).map_err(|e|log::warn!("catalog: {e}")).is_ok();
+- let v=Arc::new(items);*DATA.lock().unwrap()=Some((stamp,v.clone(),ok));v
++ let positions=Arc::new(items.iter().enumerate().map(|(i,t)|(t.id.clone(),i)).collect());
++ let v=Arc::new(items);*DATA.lock().unwrap()=Some((stamp,v.clone(),ok,positions));v
+ }
+ pub fn current()->Option<Tracks>{DATA.lock().unwrap().as_ref().map(|x|x.1.clone())}
++// At most one insertion, deletion, substitution or transposition.
++fn near(a:&str,b:&str)->bool{
++ let a:Vec<_>=a.chars().collect();let b:Vec<_>=b.chars().collect();
++ if a.len().abs_diff(b.len())>1{return false}
++ let mut i=0;while i<a.len().min(b.len())&&a[i]==b[i]{i+=1}
++ if a.len()==b.len(){
++  if i==a.len(){return true}
++  if a[i+1..]==b[i+1..]{return true}
++  return i+1<a.len()&&a[i]==b[i+1]&&a[i+1]==b[i]&&a[i+2..]==b[i+2..]
++ }
++ if a.len()>b.len(){a[i+1..]==b[i..]}else{a[i..]==b[i+1..]}
++}
+ pub fn find(q:&str,items:&Tracks)->Vec<usize>{
+  let search=||->anyhow::Result<Vec<usize>>{
+- anyhow::ensure!(DATA.lock().unwrap().as_ref().is_some_and(|x|x.2&&Arc::ptr_eq(&x.1,items)));
+- let expr=q.split_whitespace().map(|x|format!("\"{}\"*",x.replace('"',"\"\""))).collect::<Vec<_>>().join(" AND ");
+- let db=open()?;let mut stmt=db.prepare("SELECT song.id FROM lookup JOIN song ON song.rowid=lookup.rowid WHERE lookup MATCH ?")?;
+- let ids=stmt.query_map([expr],|r|r.get::<_,String>(0))?.collect::<Result<std::collections::HashSet<_>,_>>()?;
+- Ok(items.iter().enumerate().filter(|(_,t)|ids.contains(&t.id)).map(|(i,_)|i).collect())
++ let positions={let data=DATA.lock().unwrap();let x=data.as_ref().filter(|x|x.2&&Arc::ptr_eq(&x.1,items)).ok_or_else(||anyhow::anyhow!("catalog changed"))?;x.3.clone()};
++ let tokens=q.split_whitespace().take(12).collect::<Vec<_>>();
++ if tokens.is_empty(){return Ok(Vec::new())}
++ let quote=|x:&str|format!("\"{}\"*",x.replace('"',"\"\""));
++ let expr=tokens.iter().map(|x|quote(x)).collect::<Vec<_>>().join(" AND ");
++ let db=open()?;
++ let query=|expr:&str|->anyhow::Result<Vec<usize>>{
++  let mut stmt=db.prepare("SELECT song.id FROM lookup JOIN song ON song.rowid=lookup.rowid WHERE lookup MATCH ?")?;
++  let mut hits=stmt.query_map([expr],|r|r.get::<_,String>(0))?.filter_map(Result::ok).filter_map(|id|positions.get(&id).copied()).collect::<Vec<_>>();
++  hits.sort_unstable();hits.dedup();Ok(hits)
++ };
++ let exact=query(&expr)?;if !exact.is_empty(){return Ok(exact)}
++ let mut expanded=Vec::new();
++ for term in tokens{
++  let mut choices=vec![quote(term)];
++  if term.chars().count()>=4{
++   let n=term.chars().count() as i64;
++   let mut st=db.prepare("SELECT term FROM lookup_words WHERE length(term) BETWEEN ?1 AND ?2 ORDER BY doc DESC LIMIT 12000")?;
++   for candidate in st.query_map(params![n-1,n+1],|r|r.get::<_,String>(0))?.filter_map(Result::ok){
++    if candidate!=term&&near(term,&candidate){choices.push(quote(&candidate));if choices.len()>=8{break}}
++   }
++  }
++  expanded.push(format!("({})",choices.join(" OR ")));
++ }
++ query(&expanded.join(" AND "))
+  };
+  search().unwrap_or_else(|_|items.iter().enumerate().filter(|(_,t)|{let s=format!("{} {} {}",t.title,t.artist_line(),t.album.as_ref().map(|a|a.name.as_str()).unwrap_or("")).to_lowercase();q.split_whitespace().all(|w|s.contains(w))}).map(|(i,_)|i).collect())
+ }
+diff --git a/src/downloads.rs b/src/downloads.rs
+index 617bc7d..b3fc19f 100644
+--- a/src/downloads.rs
++++ b/src/downloads.rs
+@@ -1803,7 +1803,7 @@ pub fn mha_backup_now(){if reader60(){return}
+     index.retain(|_,e|e.path.starts_with(&root));
+     for e in index.values_mut(){if let Ok(relative)=e.path.strip_prefix(&root){e.path=relative.to_owned();}}
+     let library=crate::mha_library::snapshot();
+-    let value=serde_json::json!({"schema":1,"index":index,"library":library,"history":mha_read_json("mha-history.json"),"listening":mha_read_json("mha-listening.json")});
++    let value=serde_json::json!({"schema":1,"index":index,"library":library,"history":crate::mha_library::history(),"listening":mha_read_json("mha-listening.json")});
+     let Ok(bytes)=serde_json::to_vec(&value)else{return};
+     let path=mha_backup_path(&root);
+     crate::mha_portable::save_snapshot(&root,&bytes);
+diff --git a/src/mha_library.rs b/src/mha_library.rs
+index 70e65e7..16e9783 100644
+--- a/src/mha_library.rs
++++ b/src/mha_library.rs
+@@ -76,15 +76,28 @@ pub fn delete(id:&str)->anyhow::Result<()>{change(|s|s.lists.retain(|p|p.id!=id)
+ pub struct HistoryItem{pub at:u64,pub track:Track}
+ static HISTORY:OnceLock<Mutex<Vec<HistoryItem>>>=OnceLock::new();
+ fn history_path()->std::path::PathBuf{crate::data_dir().join("mha-history.json")}
+-fn history_state()->&'static Mutex<Vec<HistoryItem>>{HISTORY.get_or_init(||Mutex::new(std::fs::read(history_path()).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default()))}
++fn history_journal()->std::path::PathBuf{crate::data_dir().join("mha-history-v7.jsonl")}
++fn history_state()->&'static Mutex<Vec<HistoryItem>>{HISTORY.get_or_init(||{
++    let mut h:Vec<HistoryItem>=std::fs::read(history_path()).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default();
++    if let Ok(raw)=std::fs::read_to_string(history_journal()){
++        let mut seen:std::collections::HashSet<_>=h.iter().map(|x|(x.at,x.track.id.clone())).collect();
++        for line in raw.lines(){if let Ok(x)=serde_json::from_str::<HistoryItem>(line){if seen.insert((x.at,x.track.id.clone())){h.push(x)}}}
++        h.sort_by_key(|x|std::cmp::Reverse(x.at));h.truncate(10000);
++    }
++    Mutex::new(h)
++})}
+ pub fn history()->Vec<HistoryItem>{history_state().lock().unwrap().clone()}
+ fn history_save(h:&[HistoryItem]){
+     let p=history_path();let tmp=p.with_extension("tmp");
+-    if let Ok(b)=serde_json::to_vec(h){if std::fs::write(&tmp,b).is_ok(){let _=std::fs::rename(tmp,p);}}
++    if let Ok(b)=serde_json::to_vec(h){if std::fs::write(&tmp,b).is_ok(){if std::fs::rename(tmp,p).is_ok(){let _=std::fs::remove_file(history_journal());}}}
+ }
+ pub fn record(t:Track){
+     let mut h=history_state().lock().unwrap();let at=crate::unix_secs() as u64;
+-    h.insert(0,HistoryItem{at,track:t});h.truncate(10000);history_save(&h);
++    let item=HistoryItem{at,track:t};
++    use std::io::Write;
++    let appended=(||->anyhow::Result<()>{let mut f=std::fs::OpenOptions::new().create(true).append(true).open(history_journal())?;let mut line=serde_json::to_vec(&item)?;line.push(b'\n');f.write_all(&line)?;Ok(())})().is_ok();
++    h.insert(0,item);h.truncate(10000);
++    if !appended||history_journal().metadata().is_ok_and(|m|m.len()>512*1024){history_save(&h);}
+ }
+ pub fn remove_history(at:u64,id:&str){let mut h=history_state().lock().unwrap();h.retain(|x|x.at!=at||x.track.id!=id);history_save(&h);}
+ pub fn clear_history(){let mut h=history_state().lock().unwrap();h.clear();history_save(&h);}
+diff --git a/src/proxy.rs b/src/proxy.rs
+index 5081286..2cbe30e 100644
+--- a/src/proxy.rs
++++ b/src/proxy.rs
+@@ -789,7 +789,8 @@ fn mha_check_network(){
+     let mut state=MHA_NETWORK_STATE.lock().unwrap();
+     if state.as_ref()==Some(&next){return}
+     let changed=state.is_some();*state=Some(next.clone());
+-    if changed{
++    {
++        // The first native route report can arrive after an HTTP client was cached.
+         *HTTP.write().unwrap()=None;
+         MHA_ROUTE_GENERATION.fetch_add(1,std::sync::atomic::Ordering::AcqRel);
+     }
+diff --git a/src/stream.rs b/src/stream.rs
+index 7848606..c74a948 100644
+--- a/src/stream.rs
++++ b/src/stream.rs
+@@ -148,6 +148,10 @@ pub struct Shared {
+     changed: tokio::sync::Notify,
+     /// Set when the download fails, for lock-free checks on the audio callback thread.
+     failed: Arc<std::sync::atomic::AtomicBool>,
++    #[cfg(target_os="android")]
++    resume: Mutex<Option<std::path::PathBuf>>,
++    #[cfg(target_os="android")]
++    resume_active: Mutex<Option<std::path::PathBuf>>,
+ }
+ 
+ impl Shared {
+@@ -199,9 +203,48 @@ impl Shared {
+             done: tokio::sync::watch::Sender::new(false),
+             changed: tokio::sync::Notify::new(),
+             failed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
++            #[cfg(target_os="android")]
++            resume: Mutex::new(None),
++            #[cfg(target_os="android")]
++            resume_active: Mutex::new(None),
+         })
+     }
+ 
++    // Disk checkpointing is only for explicit audio downloads, never live playback.
++    #[cfg(target_os="android")]
++    pub fn configure_resume(&self,id:&str){
++        use sha2::{Digest,Sha256};
++        if self.total>0&&self.total<=256*1024*1024&&self.segments.is_none(){
++            let key=format!("{:x}",Sha256::digest(format!("{id}:{}:{}:{}",self.total,self.opus,self.duration_ms).as_bytes()));
++            *self.resume.lock().unwrap()=Some(crate::data_dir().join("mha-resume-audio").join(key));
++        }
++    }
++    #[cfg(target_os="android")]
++    pub fn clear_resume(&self){
++        if let Some(p)=self.resume.lock().unwrap().as_ref(){let _=std::fs::remove_dir_all(p);}
++    }
++    #[cfg(target_os="android")]
++    fn prepare_resume(&self,first:Bytes){
++        use sha2::{Digest,Sha256};
++        let Some(base)=self.resume.lock().unwrap().clone()else{return};
++        // The fresh first range distinguishes encoding revisions even at identical size.
++        let dir=base.join(format!("{:x}",Sha256::digest(&first)));
++        if std::fs::create_dir_all(&dir).is_err(){return}
++        *self.resume_active.lock().unwrap()=Some(dir.clone());
++        self.put(0,first);
++        let count=block_count(self.total);
++        let mut resumed=0;
++        for i in 1..count{
++            let path=dir.join(format!("{i}.blk"));
++            let Ok(block)=std::fs::read(&path)else{continue};
++            let (a,b)=self.range(i);
++            if block.len() as u64!=b-a+1+32||Sha256::digest(&block[32..]).as_slice()!=&block[..32]{
++                let _=std::fs::remove_file(path);continue
++            }
++            self.put(i,Bytes::copy_from_slice(&block[32..]));resumed+=1;
++        }
++        if resumed>0{crate::mha_diag::event("audio_resume",&format!("blocks={resumed}"));}
++    }
+     /// A buffer that already holds the whole file (a downloaded song).
+     pub fn from_bytes(data: Vec<u8>, duration_ms: u64, loudness_db: Option<f32>) -> Arc<Self> {
+         let total = data.len() as u64;
+@@ -350,6 +393,18 @@ impl Shared {
+     }
+ 
+     fn put(&self, idx: usize, data: Bytes) {
++        #[cfg(target_os="android")]
++        if let Some(dir)=self.resume_active.lock().unwrap().clone(){
++            use sha2::{Digest,Sha256};
++            let path=dir.join(format!("{idx}.blk"));
++            if !path.is_file(){
++                let (a,b)=self.range(idx);
++                if data.len() as u64==b-a+1{
++                    let mut bytes=Sha256::digest(&data).to_vec();bytes.extend_from_slice(&data);
++                    let _=crate::mha_portable::atomic(&path,&bytes);
++                }
++            }
++        }
+         let mut inner = self.inner.lock().unwrap();
+         inner.blocks[idx] = Some(data);
+         inner.in_flight[idx] = false;
+@@ -526,6 +581,16 @@ pub async fn download_behind(http: reqwest::Client, media: Media, ua: String, sh
+     // than one AAC frame (e.g. 2 ms).
+     let short_tail = transport_stream && shared.segments.as_ref().and_then(|starts| starts.last())
+         .is_some_and(|&start| (shared.duration_ms as f64 - start * 1000.0) < 10.0);
++    #[cfg(target_os="android")]
++    if shared.resume.lock().unwrap().is_some() {
++        if let Media::File(url)=&media {
++            let (a,b)=shared.range(0);
++            // A failed probe simply leaves the existing retrying workers in control.
++            if let Ok(data)=fetch(&http,&format!("{url}&range={a}-{b}"),&ua,Range::Param(a,b)).await {
++                if data.len() as u64==b-a+1{shared.prepare_resume(data);}
++            }
++        }
++    }
+     let slot = Arc::new(UrlSlot { url: tokio::sync::Mutex::new((media, 0)), refresh, segments });
+     let mut set = tokio::task::JoinSet::new();
+     for _ in 0..WORKERS {
+diff --git a/src/ui/mha_lan.rs b/src/ui/mha_lan.rs
+index d256efe..7af62b2 100644
+--- a/src/ui/mha_lan.rs
++++ b/src/ui/mha_lan.rs
+@@ -73,7 +73,7 @@ fn get(s:&mut Secure)->anyhow::Result<Vec<u8>>{
+ fn put_json(s:&mut Secure,v:&serde_json::Value)->anyhow::Result<()>{put(s,&serde_json::to_vec(v)?)}
+ fn get_json(s:&mut Secure)->anyhow::Result<serde_json::Value>{Ok(serde_json::from_slice(&get(s)?)?)}
+ fn ext_ok(s:&str)->bool{matches!(s,"m4a"|"opus"|"ogg"|"webm"|"aac"|"mp3"|"flac"|"wav")}
+-fn configure(s:&TcpStream)->anyhow::Result<()>{s.set_read_timeout(Some(Duration::from_secs(120)))?;s.set_write_timeout(Some(Duration::from_secs(120)))?;Ok(())}
++fn configure(s:&TcpStream)->anyhow::Result<()>{s.set_nodelay(true)?;s.set_read_timeout(Some(Duration::from_secs(120)))?;s.set_write_timeout(Some(Duration::from_secs(120)))?;Ok(())}
+ fn local_ip()->String{
+     UdpSocket::bind("0.0.0.0:0").ok().and_then(|s|{s.connect("192.0.2.1:9").ok()?;Some(s.local_addr().ok()?.ip().to_string())}).unwrap_or_else(||"Consulta la IP Wi-Fi del dispositivo".into())
+ }
+@@ -184,7 +184,7 @@ fn receive_files(s:&mut Secure,count:u64,title:&str,list:bool,groups:Vec<(String
+     std::fs::create_dir_all(&staging)?;
+     anyhow::ensure!(staging.canonicalize()?.starts_with(root.canonicalize()?),"Carpeta no válida");
+     let(mut imported,mut skipped)=(0u64,0u64);let mut tracks=Vec::new();let started=Instant::now();let mut bytes=0u64;
+-    let mut covers=std::collections::HashMap::new();
++    let mut covers=std::collections::HashMap::new();let mut last_status=Instant::now();
+     for i in 0..count{
+         checkpoint()?;anyhow::ensure!(crate::downloads::folder()==root,"Cambió la carpeta de descargas");
+         let head=get_json(s)?;let t:Track=serde_json::from_value(head["track"].clone())?;
+@@ -194,7 +194,7 @@ fn receive_files(s:&mut Secure,count:u64,title:&str,list:bool,groups:Vec<(String
+         anyhow::ensure!(hash.len()==64&&hash.bytes().all(|b|b.is_ascii_hexdigit())&&len>0&&len<=2*1024*1024*1024,"Archivo no válido");
+         anyhow::ensure!(match kind{"collection"|"art"=>ext=="png"&&len<=16*1024*1024,"audio"=>ext_ok(ext),"video"=>ext=="mp4","lyrics"=>ext=="json"&&len<=16*1024*1024,_=>false},"Tipo no válido");
+         let video:Option<Track>=serde_json::from_value(head["video"].clone())?;
+-        let exists=match kind{"art"=>crate::mha_art::track_file(&t.id).is_file(),"audio"=>crate::downloads::path(&t.id).is_some_and(|p|p.is_file()),"video"=>video.as_ref().is_some_and(|v|crate::video::mha_local_stream(&v.id).is_some()),"lyrics"=>crate::downloads::mha_has_lyrics(&t.id),_=>false};
++        let exists=match kind{"art"=>crate::mha_art::track_file(&t.id).is_file(),"audio"=>crate::downloads::mha_valid_track(&t),"video"=>video.as_ref().is_some_and(|v|crate::video::mha_local_stream(&v.id).is_some()),"lyrics"=>crate::downloads::mha_has_lyrics(&t.id),_=>false};
+         if exists{
+             if kind=="video"{if let Some(v)=&video{crate::video::mha_save_pair(&t.id,v)?;}}
+             if kind=="audio"{tracks.push(t);}
+@@ -210,7 +210,7 @@ fn receive_files(s:&mut Secure,count:u64,title:&str,list:bool,groups:Vec<(String
+         while at<len{
+             checkpoint()?;let chunk=get(s)?;anyhow::ensure!(!chunk.is_empty()&&chunk.len()<=256*1024&&at+chunk.len() as u64<=len,"Fragmento inválido");
+             file.write_all(&chunk)?;at+=chunk.len() as u64;bytes+=chunk.len() as u64;
+-            status(format!("Recibiendo {}/{} · {}% · {:.1} MB/s · {}",i+1,count,at*100/len,bytes as f64/1e6/started.elapsed().as_secs_f64().max(0.1),t.title));
++            if at==len||last_status.elapsed()>=Duration::from_millis(200){last_status=Instant::now();status(format!("Recibiendo {}/{} · {}% · {:.1} MB/s · {}",i+1,count,at*100/len,bytes as f64/1e6/started.elapsed().as_secs_f64().max(0.1),t.title));}
+         }
+         file.sync_all()?;drop(file);
+         let (_,actual)=digest(&tmp)?;
+diff --git a/src/ui/mha_local.rs b/src/ui/mha_local.rs
+index dcfdd90..a834f33 100644
+--- a/src/ui/mha_local.rs
++++ b/src/ui/mha_local.rs
+@@ -94,6 +94,21 @@ pub(super) fn dialog(app:&mut App,ctx:&egui::Context){
+             }
+             Edit::Rename(id,title)=>{
+                 ui.text_edit_singleline(title);
++                if ui.button("Exportar lista JSON").clicked(){
++                    if let Some(p)=playlist(app,id){
++                        match serde_json::to_vec_pretty(&p){
++                            Ok(bytes)=>export_list(app,"json",&bytes),Err(e)=>app.toast(e.to_string())
++                        }
++                    }
++                }
++                if ui.button("Exportar lista CSV").clicked(){
++                    if let Some(p)=playlist(app,id){
++                        let quote=|s:&str|format!("\"{}\"",s.replace('"',"\"\""));
++                        let mut csv=String::from("id,titulo,artista,album\r\n");
++                        for t in &p.tracks{csv.push_str(&format!("{},{},{},{}\r\n",quote(&t.id),quote(&t.title),quote(&t.artist_line()),quote(t.album.as_ref().map(|a|a.name.as_str()).unwrap_or(""))));}
++                        export_list(app,"csv",csv.as_bytes());
++                    }
++                }
+                 if ui.add_enabled(!title.trim().is_empty(),egui::Button::new("Guardar")).clicked(){match local::rename(id,title.trim()){Ok(())=>keep=false,Err(e)=>app.toast(e.to_string())}}
+             }
+             Edit::Delete(id,title)=>{
+@@ -113,3 +128,11 @@ pub(super) fn video_tick(app:&mut App){
+     if app.mha_video_attempt.as_deref()==Some(t.id.as_str()){return}
+     if app.song_video().is_some(){app.mha_video_attempt=Some(t.id);app.play_music_video();}
+ }
++
++fn export_list(app:&mut App,ext:&str,bytes:&[u8]){
++    let path=crate::data_dir().join(format!("mha-export-list.{ext}"));
++    match crate::mha_portable::atomic(&path,bytes){
++        Ok(())=>super::mha_native::mha_share_send(serde_json::json!({"path":path,"title":"Lista de reproducción"})),
++        Err(e)=>app.toast(e.to_string()),
++    }
++}
+diff --git a/src/ui/mha_native.rs b/src/ui/mha_native.rs
+index 7cdb60d..a9a9922 100644
+--- a/src/ui/mha_native.rs
++++ b/src/ui/mha_native.rs
+@@ -298,7 +298,7 @@ pub(super) fn mha_zip_dialog(app:&mut App,ctx:&egui::Context){
+ static MHA_SHARE_CHOICE:std::sync::Mutex<Option<crate::model::Track>>=std::sync::Mutex::new(None);
+ static MHA_SHARE_WAIT:std::sync::Mutex<Option<(crate::model::Track,std::time::Instant)>>=std::sync::Mutex::new(None);
+ pub(super) fn mha_share_choice(track:crate::model::Track){*MHA_SHARE_CHOICE.lock().unwrap()=Some(track);}
+-fn mha_share_send(v:serde_json::Value){
++pub(super) fn mha_share_send(v:serde_json::Value){
+     let base=crate::data_dir();let tmp=base.join("mha-share.tmp");
+     if std::fs::write(&tmp,v.to_string()).is_ok(){let _=std::fs::rename(tmp,base.join("mha-share.json"));}
+ }
+diff --git a/src/ui/mod.rs b/src/ui/mod.rs
+index dc6c43f..25f337c 100644
+--- a/src/ui/mod.rs
++++ b/src/ui/mod.rs
+@@ -1160,7 +1160,7 @@ impl App {
+             skip_streak: 0,
+             recoveries: 0,
+             autoplay: get("autoplay").is_none_or(|v| v == "1"),
+-            normalize: get("normalize").map_or_else(Default::default, |v| crate::audio::Normalize::from_key(&v)),
++            normalize: get("normalize").map_or_else(|| if cfg!(target_os="android") { crate::audio::Normalize::Off } else { Default::default() }, |v| crate::audio::Normalize::from_key(&v)),
+             log_volume: get("log_volume").is_none_or(|v| v == "1"),
+             pause_fade: get("pause_fade").is_none_or(|v| v == "1"),
+             skip_silence: get("skip_silence").is_some_and(|v| v == "1"),
+@@ -2122,6 +2122,8 @@ impl eframe::App for App {
+     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+         let ctx = ui.ctx().clone();
+         self.shortcuts(&ctx);
++        #[cfg(target_os="android")]
++        if !self.np_open || self.np_tab != NpTab::Lyrics || self.current().is_none() || mha_native::mha_car() { crate::audio::mha_karaoke::set(false); }
+         if cfg!(target_os="android") {
+             if self.np_open && !self.mha_np_was_open {
+                 self.np_tab=NpTab::Art;
+diff --git a/src/ui/nowplaying.rs b/src/ui/nowplaying.rs
+index 19e87b4..46bfca8 100644
+--- a/src/ui/nowplaying.rs
++++ b/src/ui/nowplaying.rs
+@@ -338,6 +338,10 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
+             for (tab, label) in [(NpTab::Art, if crate::i18n::current().starts_with("es") {"Reproductor"}else{"Player"}),(NpTab::Lyrics,crate::tr!("settings-lyrics"))] {
+                 if ui.selectable_label(app.np_tab == tab, label).clicked() { app.np_tab = tab; }
+             }
++            if app.np_tab == NpTab::Lyrics {
++                let on=crate::audio::mha_karaoke::enabled();
++                if ui.selectable_label(on, "Karaoke").on_hover_text("Atenúa la voz central en estéreo; puede afectar otros instrumentos.").clicked() { crate::audio::mha_karaoke::set(!on); }
++            }
+         });
+         let bottom = (h.min_rect().bottom() + 6.0).max(area.top() + 70.0);
+         let content = Rect::from_min_max(pos2(area.left(), bottom.min(area.bottom()-1.0)), area.max);
+@@ -3100,17 +3104,18 @@ fn surface60(app:&mut App,ui:&Ui,t:&crate::model::Track,r:Rect,fill:bool)->bool{
+  let state=egui::Id::new("video61-source");
+  let request=egui::Id::new("video61-request");
+  let local=crate::video::mha_local_stream(&t.id);
+- let token=format!("{}:{}:{}",t.id,quality,if local.is_some(){"local"}else{"online"});
++ let generation=app.generation;
++ let token=format!("{}:{}:{}:{}",t.id,quality,if local.is_some(){"local"}else{"online"},generation);
+  if std::fs::read_to_string(dir.join("surface-failed")).ok().as_deref()==Some(token.as_str()){return false}
+  let stream=if let Some(s)=local{Some(s)}else{
+     if crate::proxy::local_only(){return false}
+-    let cached=ctx.data(|d|d.get_temp::<(String,u32,crate::innertube::VideoStream)>(state)).filter(|(id,q,_)|id==&t.id&&*q==quality);
+-    if let Some((_,_,s))=cached{Some(s)}else{
+-        let pending=ctx.data(|d|d.get_temp::<(String,u32,std::time::Instant)>(request));
+-        if let Some((_,_,at))=pending.filter(|(id,q,_)|id==&t.id&&*q==quality){
++    let cached=ctx.data(|d|d.get_temp::<(String,u32,u64,crate::innertube::VideoStream)>(state)).filter(|(id,q,g,_)|id==&t.id&&*q==quality&&*g==generation);
++    if let Some((_,_,_,s))=cached{Some(s)}else{
++        let pending=ctx.data(|d|d.get_temp::<(String,u32,u64,std::time::Instant)>(request));
++        if let Some((_,_,_,at))=pending.filter(|(id,q,g,_)|id==&t.id&&*q==quality&&*g==generation){
+             if at.elapsed().as_secs()>18{let _=std::fs::write(dir.join("surface-failed"),&token);return false}
+         }else{
+-            ctx.data_mut(|d|d.insert_temp(request,(t.id.clone(),quality,std::time::Instant::now())));
++            ctx.data_mut(|d|d.insert_temp(request,(t.id.clone(),quality,generation,std::time::Instant::now())));
+             app.backend.request(crate::backend::Req::VideoStream{video_id:t.id.clone(),max_height:quality});
+         }
+         ctx.request_repaint_after(Duration::from_millis(200));
+diff --git a/src/ui/pages.rs b/src/ui/pages.rs
+index a0af092..f388e01 100644
+--- a/src/ui/pages.rs
++++ b/src/ui/pages.rs
+@@ -2315,6 +2315,12 @@ fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
+         }
+         SettingsTab::Discord => super::presence::settings(app, ui),
+         SettingsTab::General => {
++            #[cfg(target_os="android")]
++            settings_section(ui,"Versión instalada",None,None,|ui|{
++                ui.label(format!("Music MHA {}",env!("CARGO_PKG_VERSION")));
++                if let Some(build)=option_env!("MHA_BUILD_ID"){ui.label(format!("Compilación: {build}"));}
++                if let Some(date)=option_env!("MHA_BUILD_DATE"){ui.label(format!("Fecha: {date}"));}
++            });
+             settings_section(ui,"Conectividad",None,None,|ui|{
+                 let mut on=crate::proxy::local_only();
+                 setting_row(ui,"Modo sin conexión",Some("Usar tu biblioteca local"),|ui|{toggle(ui,&mut on,"Modo sin conexión");});
+@@ -2540,6 +2546,25 @@ fn channel_picker(app: &mut App, ui: &mut Ui) {
+ /// Settings › Playback.
+ fn settings_playback(app: &mut App, ui: &mut Ui) {
+     settings_section(ui, tr!("settings-playback"), None, None, |ui| {
++        #[cfg(target_os="android")]
++        {
++        let desc = normalization_desc(app);
++        setting_row(ui, tr!("settings-volume-normalization"), Some(&desc), |ui| {
++            use crate::audio::Normalize;
++            let btn = dropdown_button(ui, app.normalize.label(), 120.0, tr!("settings-volume-normalization"));
++            widgets::menu_popup(&btn).show(|ui| {
++                widgets::menu_body(ui, 120.0);
++                for level in Normalize::ALL {
++                    if option_row(ui, level.label(), level == app.normalize).clicked() {
++                        app.normalize = level;
++                        app.audio.set_normalize(level);
++                        ui.close();
++                    }
++                }
++            });
++        });
++        divider(ui);
++        }
+         setting_row(ui, tr!("settings-autoplay"), Some(tr!("settings-autoplay-desc")), |ui| {
+             toggle(ui, &mut app.autoplay, tr!("settings-autoplay"));
+         });
+@@ -2661,6 +2686,8 @@ fn settings_content(app: &mut App, ui: &mut Ui) {
+ /// Settings › Sound.
+ fn settings_sound(app: &mut App, ui: &mut Ui) {
+     settings_section(ui, tr!("settings-sound"), None, None, |ui| {
++        #[cfg(not(target_os="android"))]
++        {
+         let desc = normalization_desc(app);
+         setting_row(ui, tr!("settings-volume-normalization"), Some(&desc), |ui| {
+             use crate::audio::Normalize;
+@@ -2677,6 +2704,7 @@ fn settings_sound(app: &mut App, ui: &mut Ui) {
+             });
+         });
+         divider(ui);
++        }
+         setting_row(ui, tr!("settings-logarithmic-volume"), Some(tr!("settings-logarithmic-volume-desc")), |ui| {
+             if toggle(ui, &mut app.log_volume, tr!("settings-logarithmic-volume")).changed() {
+                 app.audio.set_log_volume(app.log_volume);
+diff --git a/src/ui/responses.rs b/src/ui/responses.rs
+index 2859bfa..f4a255d 100644
+--- a/src/ui/responses.rs
++++ b/src/ui/responses.rs
+@@ -240,12 +240,12 @@ impl App {
+                 #[cfg(target_os="android")]
+                 {
+                     let key=egui::Id::new("video61-request");
+-                    let pending=ctx.data(|d|d.get_temp::<(String,u32,std::time::Instant)>(key));
+-                    let token=format!("{}:{}:online",video_id,max_height);
+-                    if pending.is_some_and(|(id,q,_)|id==video_id&&q==max_height)
++                    let pending=ctx.data(|d|d.get_temp::<(String,u32,u64,std::time::Instant)>(key));
++                    let generation=self.generation;let token=format!("{}:{}:online:{}",video_id,max_height,generation);
++                    if pending.is_some_and(|(id,q,g,_)|id==video_id&&q==max_height&&g==generation)
+                         && std::fs::read_to_string(crate::data_dir().join("surface-failed")).ok().as_deref()!=Some(token.as_str()) {
+                         if let Some(s)=stream {
+-                            ctx.data_mut(|d|d.insert_temp(egui::Id::new("video61-source"),(video_id,max_height,s)));
++                            ctx.data_mut(|d|d.insert_temp(egui::Id::new("video61-source"),(video_id,max_height,generation,s)));
+                         }else{let _=std::fs::write(crate::data_dir().join("surface-failed"),token);}
+                         ctx.request_repaint();
+                         return;
+diff --git a/src/video.rs b/src/video.rs
+index 72a600b..9aed350 100644
+--- a/src/video.rs
++++ b/src/video.rs
+@@ -1334,7 +1334,25 @@ pub fn mha_video_bytes()->u64{
+ pub fn mha_local_stream(id:&str)->Option<VideoStream>{
+     let v:serde_json::Value=serde_json::from_slice(&std::fs::read(mha_video_meta(id)).ok()?).ok()?;
+     let p=mha_video_dir().join(format!("{}.mp4",mha_video_key(id)));
+-    if p.metadata().ok()?.len()!=v["size"].as_u64()?{return None}
++    let meta=p.metadata().ok()?;let expected=v["size"].as_u64()?;
++    if meta.len()!=expected{return None}
++    let stamp=(expected,meta.modified().ok(),v["index_start"].as_u64()?,v["index_end"].as_u64()?);
++    type Check=(u64,Option<std::time::SystemTime>,u64,u64);
++    static CHECKS:std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf,Check>>>=std::sync::LazyLock::new(||std::sync::Mutex::new(std::collections::HashMap::new()));
++    let checked=CHECKS.lock().unwrap().get(&p)==Some(&stamp);
++    if !checked{
++    // Check the compact index and MP4 signature, not every byte on each open.
++    let end=v["index_end"].as_u64()?;
++    if end>=8*1024*1024||end>=v["size"].as_u64()?{return None}
++    use std::io::Read;
++    let mut head=vec![0u8;(end+1) as usize];
++    std::fs::File::open(&p).ok()?.read_exact(&mut head).ok()?;
++    if head.get(4..8)!=Some(b"ftyp".as_slice()){return None}
++    let index=head.get(v["index_start"].as_u64()? as usize..)?;
++    let fragments=parse_index(find(index,&["sidx"])?,end+1)?;let last=fragments.last()?;
++    if last.offset.checked_add(last.size as u64)?!=v["size"].as_u64()?{return None}
++    let mut checks=CHECKS.lock().unwrap();if checks.len()>=4096{checks.clear();}checks.insert(p.clone(),stamp);
++    }
+     Some(VideoStream{url:format!("mha-local-video:{}",p.display()),width:v["width"].as_u64()? as u32,height:v["height"].as_u64()? as u32,init_end:v["init_end"].as_u64()?,index:(v["index_start"].as_u64()?,v["index_end"].as_u64()?)})
+ }
+ #[cfg(target_os="android")]
+@@ -1369,7 +1387,20 @@ pub fn mha_save_offline(stream:&VideoStream,http:&reqwest::Client,id:&str,ticket
+         let size=last.offset.checked_add(last.size as u64).ok_or_else(||anyhow::anyhow!("invalid video size"))?;
+         anyhow::ensure!(size>head.len() as u64&&size<2_000_000_000,"Unsupported video size");
+         anyhow::ensure!(crate::downloads::used_bytes().saturating_add(size)<=crate::downloads::limit_gb()*1_000_000_000,"Music Mha: límite de almacenamiento alcanzado");
+-        let mut file=std::fs::File::create(&tmp)?;file.write_all(&head)?;let mut at=head.len() as u64;
++        // Resume only if the exact downloaded header and index still match the source.
++        // A changed encoding or interrupted partial header is discarded safely.
++        use std::io::{Read,Seek,SeekFrom};
++        let mut file=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&tmp)?;
++        let mut at=file.metadata()?.len();
++        let mut old_head=vec![0u8;head.len()];
++        let compatible=at>=head.len() as u64&&at<=size&&file.read_exact(&mut old_head).is_ok()&&old_head==head;
++        if !compatible {file.set_len(0)?;file.seek(SeekFrom::Start(0))?;file.write_all(&head)?;at=head.len() as u64;}
++        else{
++            // Only complete 1 MiB chunks are trusted. Re-fetch a partial final chunk.
++            at=if at==size {at}else{head.len() as u64+(at-head.len() as u64)/(1024*1024)*(1024*1024)};
++            file.set_len(at)?;file.seek(SeekFrom::Start(at))?;
++            crate::mha_diag::event("video_resume",&format!("bytes={at}"));
++        }
+         while at<size{
+             crate::backend::mha_video_checkpoint(ticket)?;
+             anyhow::ensure!(crate::mha_portable::root()==root,"Download folder changed");
+@@ -1385,7 +1416,7 @@ pub fn mha_save_offline(stream:&VideoStream,http:&reqwest::Client,id:&str,ticket
+         crate::mha_portable::atomic(&dir.join(format!("{key}.json")),&serde_json::to_vec(&meta)?)?;
+         Ok(())
+     })();
+-    if result.is_err(){let _=std::fs::remove_file(&tmp);}
++    // Keep verified partial chunks for a retry; the existing explicit purge removes them.
+     result
+ }
+ 

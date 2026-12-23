@@ -1,0 +1,2 @@
+import fs from "node:fs";fs.mkdirSync("public/vendor",{recursive:true});let p="node_modules/sql.js/dist/";let source=fs.readFileSync(p+"sql-wasm.js","utf8");fs.writeFileSync("public/vendor/sql-wasm.js",source+"\nexport default initSqlJs;\n");fs.copyFileSync(p+"sql-wasm.wasm","public/vendor/sql-wasm.wasm");
+fs.writeFileSync("public/build-info.mjs","export const BUILD_ID="+JSON.stringify(process.env.GITHUB_SHA||process.env.VERCEL_GIT_COMMIT_SHA||"local")+",BUILD_DATE="+JSON.stringify(new Date().toISOString())+";\n");

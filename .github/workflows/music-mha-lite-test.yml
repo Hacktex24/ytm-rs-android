@@ -1,0 +1,35 @@
+name: Music MHA Lite 0.7.7 - compilación de prueba
+on:
+  push:
+    branches: [mha-0.7.0-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lite-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: music-mha-lite
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install fixed build dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Build offline PWA and verify tests
+        run: npm run build
+      - name: Package PWA and Vercel APIs
+        run: |
+          mkdir -p ../dist-lite
+          tar --exclude=node_modules -czf ../dist-lite/Music-MHA-Lite-0.7.7-TEST.tar.gz .
+          cd ../dist-lite
+          sha256sum *.tar.gz > SHA256SUMS.txt
+      - name: Upload candidate package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Music-MHA-Lite-0.7.7-TEST
+          path: dist-lite/*
+          if-no-files-found: error
